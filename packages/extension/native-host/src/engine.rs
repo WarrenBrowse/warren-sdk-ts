@@ -8,13 +8,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use warren_sdk::api::{ClientError, DeviceIdentity, DevicePlatform, HttpTransport};
-use warren_sdk::discovery::{CircuitPolicy, PathQualityAdvisory, VerifiedEntry, VerifiedExit};
+use warren_sdk::discovery::{
+    CircuitPolicy, PathQualityAdvisory, Relay, VerifiedEntry, VerifiedExit,
+};
 use warren_sdk::identity::WarrenIdentity;
 use warren_sdk::net::ProxyConfig;
 use warren_sdk::product::{self, Channel};
 use warren_sdk::{
-    Circuit, ConnectionState, FileGenerationStore, FileServerKeyStore, SdkError,
-    SupervisedProxyHandle, WarrenClient, WarrenClientBuilder,
+    Circuit, ConnectionState, ExitPin, FileGenerationStore, FileServerKeyStore, PinPolicy,
+    ProxyListeners, SdkError, SupervisedProxyHandle, WarrenClient, WarrenClientBuilder,
 };
 use zeroize::Zeroizing;
 
@@ -110,6 +112,42 @@ fn map_state(state: ConnectionState) -> Option<HostState> {
         ConnectionState::Failed => Some(HostState::Failed),
         _ => None,
     }
+}
+
+/// The exit a connect lands on: one `query` matches, live in the signed exit
+/// list `relays` (active, positive weight) before one a rollout withdrew,
+/// then by the shared exit pick (highest weight, smallest id). A withdrawn
+/// exit refuses every new session, so it is taken only when nothing that
+/// matches is live.
+#[must_use]
+pub fn pick_live(
+    exits: &[VerifiedExit],
+    relays: &[Relay],
+    query: &ExitQuery,
+) -> Option<VerifiedExit> {
+    let live = |e: &VerifiedExit| {
+        relays
+            .iter()
+            .any(|r| r.endpoint_id() == e.exit_ed25519_pubkey && r.is_active() && r.weight() > 0)
+    };
+    let mut matching: Vec<&VerifiedExit> =
+        exits.iter().filter(|e| exit_matches(e, query)).collect();
+    matching.sort_by_key(|e| (!live(e), std::cmp::Reverse(e.weight), e.exit_id));
+    matching.first().map(|e| (*e).clone())
+}
+
+/// The pin a query names: the exact exit, else its country (and city).
+/// `None` for a query that names neither, which any exit satisfies.
+#[must_use]
+pub fn pin_of(query: &ExitQuery) -> Option<ExitPin> {
+    if let Some(hex) = query.exit_pubkey_hex.as_deref() {
+        let key: [u8; 32] = hex::decode(hex).ok()?.try_into().ok()?;
+        return Some(ExitPin::ExitKey(key));
+    }
+    query.country.as_ref().map(|country| ExitPin::Location {
+        country: country.clone(),
+        city: query.city.clone(),
+    })
 }
 
 /// Whether `exit` satisfies every field `query` sets.
@@ -340,7 +378,7 @@ impl EngineTunnel {
     /// resolves them. Both lists are signed by the same online key, so what
     /// stops that key alone from minting an exit is the directory's pinned
     /// offline root (`MULTIHOP_ROOT_PUBKEY_HEX`, set in [`EngineBackend`]).
-    async fn cross_checked_exits(&self) -> Result<Vec<VerifiedExit>, HostError> {
+    async fn cross_checked_exits(&self) -> Result<(Vec<VerifiedExit>, Vec<Relay>), HostError> {
         let selector = self
             .client
             .fetch_exits()
@@ -351,7 +389,7 @@ impl EngineTunnel {
             .fetch_multihop_directory()
             .await
             .map_err(|e| map_sdk_error(&e))?;
-        Ok(directory
+        let exits = directory
             .into_iter()
             .filter(|e| {
                 selector
@@ -359,7 +397,8 @@ impl EngineTunnel {
                     .iter()
                     .any(|r| r.endpoint_id() == e.exit_ed25519_pubkey)
             })
-            .collect())
+            .collect();
+        Ok((exits, selector.relays().to_vec()))
     }
 
     /// The directory entries cross-checked the same way, with the fleet-wide
@@ -395,20 +434,17 @@ impl EngineTunnel {
 impl HostTunnel for EngineTunnel {
     async fn connect(&mut self, options: ConnectOptions) -> Result<Listeners, HostError> {
         let query = options.selector.unwrap_or_default();
-        let mut exit = self
-            .cross_checked_exits()
-            .await?
-            .into_iter()
-            .find(|e| exit_matches(e, &query))
-            .ok_or_else(|| {
-                HostError::new(
-                    ErrorCode::Discovery,
-                    "no cross-checked exit matched the selector",
-                )
-            })?;
+        let (exits, relays) = self.cross_checked_exits().await?;
+        let mut exit = pick_live(&exits, &relays, &query).ok_or_else(|| {
+            HostError::new(
+                ErrorCode::Discovery,
+                "no cross-checked exit matched the selector",
+            )
+        })?;
         // Named before an entry selector recomposes the circuit: what the
         // extension shows is where traffic leaves, never the hop it enters by.
         let landing = tunnel_exit(&exit);
+        let composed_by_entry = options.entry_selector.as_ref().map(|_| ());
         if let Some(entry_query) = options.entry_selector {
             let (entries, policy) = self.cross_checked_entries().await?;
             let advisory = self.client.fetch_path_quality().await;
@@ -436,11 +472,36 @@ impl HostTunnel for EngineTunnel {
             // Fresh per session, handed back through the connect answer.
             credentials: None,
         };
-        let handle = self
-            .client
-            .start_proxy_supervised(&Circuit::SingleHop(exit), &config)
-            .await
-            .map_err(|e| map_sdk_error(&e))?;
+        // A pinned exit or country is held through the signed exit list, so a
+        // rollout's withdrawal is waited out instead of redialled (strict, the
+        // SDK default: the egress the user chose never moves). A circuit an
+        // entry selector composed has no pinned form, and keeps its one exit.
+        let pin = pin_of(&query).filter(|_| composed_by_entry.is_none());
+        let handle = match pin {
+            Some(pin) => {
+                if exits
+                    .iter()
+                    .filter(|e| exit_matches(e, &query))
+                    .all(|e| e.dns_disabled)
+                {
+                    // The extension resolves through the tunnel: the pinned
+                    // proxy would leave these exits out and wait for ever.
+                    return Err(map_sdk_error(&SdkError::ExitDnsDisabled));
+                }
+                let listeners = ProxyListeners::bind(&config)
+                    .await
+                    .map_err(|e| map_sdk_error(&e))?;
+                Arc::clone(&self.client)
+                    .start_proxy_supervised_pinned(pin, PinPolicy::Strict, &listeners, None)
+                    .await
+                    .map_err(|e| map_sdk_error(&e))?
+            }
+            None => self
+                .client
+                .start_proxy_supervised(&Circuit::SingleHop(exit), &config)
+                .await
+                .map_err(|e| map_sdk_error(&e))?,
+        };
         let listeners = Listeners {
             endpoints: Endpoints {
                 socks5: handle.local_addr().to_string(),
@@ -593,6 +654,72 @@ mod tests {
             ..ExitQuery::default()
         };
         assert!(!exit_matches(&de, &wrong_city));
+    }
+
+    fn listed(tag: u8, active: bool) -> Relay {
+        Relay::new(
+            [tag; 32],
+            warren_sdk::discovery::ExitId::from_bytes([tag; 16]),
+            vec![format!("198.51.100.{tag}:443").parse().unwrap()],
+            warren_sdk::discovery::Location::new("zz", "City"),
+            100,
+            active,
+        )
+    }
+
+    #[test]
+    fn a_connect_lands_on_a_live_exit_over_one_a_rollout_drained() {
+        // A drained exit stays listed, inactive, and refuses every new
+        // session: picking it because it comes first holds the user off the
+        // network for the whole drain.
+        let exits = vec![exit(1, "NL", "Amsterdam", 1), exit(2, "NL", "Amsterdam", 2)];
+        let relays = vec![listed(1, false), listed(2, true)];
+        let nl = ExitQuery {
+            country: Some("nl".into()),
+            ..ExitQuery::default()
+        };
+
+        assert_eq!(
+            pick_live(&exits, &relays, &nl).map(|e| e.exit_id),
+            Some([2; 16])
+        );
+    }
+
+    #[test]
+    fn a_country_whose_only_exit_is_drained_still_lands_on_it() {
+        let exits = vec![exit(1, "NL", "Amsterdam", 1)];
+        let nl = ExitQuery {
+            country: Some("nl".into()),
+            ..ExitQuery::default()
+        };
+
+        assert_eq!(
+            pick_live(&exits, &[listed(1, false)], &nl).map(|e| e.exit_id),
+            Some([1; 16])
+        );
+    }
+
+    #[test]
+    fn a_query_pins_its_exact_exit_else_its_country_else_nothing() {
+        let by_key = ExitQuery {
+            exit_pubkey_hex: Some(hex::encode([7u8; 32])),
+            country: Some("de".into()),
+            ..ExitQuery::default()
+        };
+        assert_eq!(pin_of(&by_key), Some(ExitPin::ExitKey([7; 32])));
+        let by_city = ExitQuery {
+            country: Some("de".into()),
+            city: Some("Berlin".into()),
+            ..ExitQuery::default()
+        };
+        assert_eq!(
+            pin_of(&by_city),
+            Some(ExitPin::Location {
+                country: "de".into(),
+                city: Some("Berlin".into())
+            })
+        );
+        assert_eq!(pin_of(&ExitQuery::default()), None);
     }
 
     #[test]

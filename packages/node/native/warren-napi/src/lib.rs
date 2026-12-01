@@ -920,7 +920,15 @@ impl WarrenProxy {
         let failover = options.failover_exit_pubkey_hexes.unwrap_or_default();
         let mut landing = None;
         let proxy = if failover.is_empty() {
-            let mut exit = self.resolve_single_exit(options.selector).await?;
+            let mut exit = self.resolve_single_exit(options.selector.as_ref()).await?;
+            // A pinned exit or country is held through the signed exit list
+            // on the supervised datapath (strict, the SDK default), unless an
+            // entry selector composes the circuit, which has no pinned form.
+            let pin = options
+                .selector
+                .as_ref()
+                .and_then(query_pin)
+                .filter(|_| supervised && options.entry_selector.is_none());
             // Named before an entry selector recomposes the circuit: what the
             // caller shows is where traffic leaves, never the hop it enters by.
             landing = Some(tunnel_exit(&exit));
@@ -945,7 +953,25 @@ impl WarrenProxy {
                     )
                 })?;
             }
-            if supervised {
+            if let Some(pin) = pin {
+                if exit.dns_disabled && cfg.dns_server.is_none() {
+                    return Err(map_sdk_error(SdkError::ExitDnsDisabled));
+                }
+                let listeners = warren_sdk::ProxyListeners::bind(&cfg)
+                    .await
+                    .map_err(map_sdk_error)?;
+                ProxySession::Supervised(
+                    Arc::clone(&self.client)
+                        .start_proxy_supervised_pinned(
+                            pin,
+                            warren_sdk::PinPolicy::Strict,
+                            &listeners,
+                            cfg.dns_server,
+                        )
+                        .await
+                        .map_err(map_sdk_error)?,
+                )
+            } else if supervised {
                 ProxySession::Supervised(
                     self.client
                         .start_proxy_supervised(&Circuit::SingleHop(exit), &cfg)
@@ -1033,27 +1059,28 @@ impl WarrenProxy {
         Ok((entries, directory.policy))
     }
 
-    /// Resolves exactly one cross-checked exit matching `query` (an unset
-    /// query matches the first cross-checked exit).
-    async fn resolve_single_exit(&self, query: Option<ExitQuery>) -> napi::Result<VerifiedExit> {
+    /// Resolves the one cross-checked exit a connect lands on for `query`:
+    /// one live in the signed exit list before one a rollout withdrew (it
+    /// refuses every new session), then the shared exit pick (highest weight,
+    /// smallest id). An unset query matches every exit.
+    async fn resolve_single_exit(&self, query: Option<&ExitQuery>) -> napi::Result<VerifiedExit> {
+        let selector = self.client.fetch_exits().await.map_err(map_sdk_error)?;
         let exits = self.fetch_cross_checked_exits().await?;
-        let query = query.unwrap_or_default();
-        exits
-            .into_iter()
-            .find(|e| {
-                query
-                    .exit_pubkey_hex
-                    .as_deref()
-                    .is_none_or(|hex| hex.eq_ignore_ascii_case(&hex::encode(e.exit_ed25519_pubkey)))
-                    && query
-                        .country
-                        .as_deref()
-                        .is_none_or(|c| e.country.eq_ignore_ascii_case(c))
-                    && query
-                        .city
-                        .as_deref()
-                        .is_none_or(|c| e.city.eq_ignore_ascii_case(c))
+        let default = ExitQuery::default();
+        let query = query.unwrap_or(&default);
+        let live = |e: &VerifiedExit| {
+            selector.relays().iter().any(|r| {
+                r.endpoint_id() == e.exit_ed25519_pubkey && r.is_active() && r.weight() > 0
             })
+        };
+        let mut matching: Vec<VerifiedExit> = exits
+            .into_iter()
+            .filter(|e| query_matches(query, e))
+            .collect();
+        matching.sort_by_key(|e| (!live(e), std::cmp::Reverse(e.weight), e.exit_id));
+        matching
+            .into_iter()
+            .next()
             .ok_or_else(|| err("discovery", "no cross-checked exit matched the selector"))
     }
 
@@ -1110,6 +1137,37 @@ fn compose_circuit<T: warren_sdk::api::HttpTransport>(
         .cloned()
         .collect();
     client.select_multihop_entry_among(&matching, exit, policy, advisory, None)
+}
+
+/// Whether `exit` satisfies every field `query` sets.
+fn query_matches(query: &ExitQuery, exit: &VerifiedExit) -> bool {
+    query
+        .exit_pubkey_hex
+        .as_deref()
+        .is_none_or(|hex| hex.eq_ignore_ascii_case(&hex::encode(exit.exit_ed25519_pubkey)))
+        && query
+            .country
+            .as_deref()
+            .is_none_or(|c| exit.country.eq_ignore_ascii_case(c))
+        && query
+            .city
+            .as_deref()
+            .is_none_or(|c| exit.city.eq_ignore_ascii_case(c))
+}
+
+/// The pin a query names: the exact exit, else its country (and city).
+fn query_pin(query: &ExitQuery) -> Option<warren_sdk::ExitPin> {
+    if let Some(hex) = query.exit_pubkey_hex.as_deref() {
+        let key: [u8; 32] = hex::decode(hex).ok()?.try_into().ok()?;
+        return Some(warren_sdk::ExitPin::ExitKey(key));
+    }
+    query
+        .country
+        .as_ref()
+        .map(|country| warren_sdk::ExitPin::Location {
+            country: country.clone(),
+            city: query.city.clone(),
+        })
 }
 
 #[cfg(test)]
