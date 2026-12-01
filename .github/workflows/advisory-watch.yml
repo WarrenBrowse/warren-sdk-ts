@@ -71,10 +71,12 @@ jobs:
           out="$RUNNER_TEMP/audit-native-host.json"
           # Exit 1 means findings; an unreadable report still fails below.
           cargo audit --json --file "$lock" > "$out" || true
-          # The crates actually built, as cargo-deny sees them.
+          # The crates actually built, as cargo-deny sees them. Run from the
+          # crate directory: cargo reads the engine override in its .cargo/
+          # from the working directory, never from --manifest-path.
           tree="$RUNNER_TEMP/tree-native-host.txt"
-          cargo tree --locked --manifest-path packages/extension/native-host/Cargo.toml --workspace \
-            --target all -e normal,build,dev --prefix none --format '{p}' > "$tree"
+          (cd packages/extension/native-host && cargo tree --locked --workspace \
+            --target all -e normal,build,dev --prefix none --format '{p}') > "$tree"
           osv="$RUNNER_TEMP/osv-native-host.json"
           rc=0
           osv-scanner scan source --format json --lockfile="$lock" > "$osv" || rc=$?
