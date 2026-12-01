@@ -1,0 +1,25 @@
+# Accepted advisories for the helper's Cargo.lock
+# (packages/extension/native-host), the only Rust lock this repo scans. The
+# advisory watch (.github/workflows/advisory-watch.yml) reads this list with
+# --accept-from and counts every id here as accepted. Each one reaches the
+# helper through the engine (warren-sdk-rs, warrenguard), which accepts the
+# same id for the same reason in its deny.toml and .cargo/audit.toml; a new
+# advisory is fixed here (a lockfile bump) or accepted in the engine first,
+# never only here.
+[advisories]
+ignore = [
+    # paste 1.0.15: unmaintained but feature-complete proc-macro, reached
+    # through netlink-packet-core under the engine's TUN crate. Compile-time
+    # code generation only, no runtime surface.
+    "RUSTSEC-2024-0436",
+    # bincode 1.3.3: unmaintained and declared complete upstream. Reached
+    # through maybenot (DAITA), which decodes only the machine specs Warren
+    # generates itself, never attacker-controlled bytes.
+    "RUSTSEC-2025-0141",
+    # curve25519-dalek 4.1.3, via ed25519-dalek in the SDK and the contract:
+    # the AVX-512 backend is the only one affected and 4.x compiles it only on
+    # a nightly toolchain. The helper builds on the pinned stable toolchain
+    # (rust-toolchain.toml), which compiles the serial or AVX2 backend. Leaves
+    # with ed25519-dalek 3.
+    "RUSTSEC-2026-0620",
+]

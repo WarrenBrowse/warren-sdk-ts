@@ -86,6 +86,7 @@ jobs:
             exit "$rc"
           fi
           python3 scripts/ci/advisory_watch.py --scope cargo-main \
+            --accept-from .cargo/audit.toml \
             --cargo-audit "$lock=$out" --graph "$tree" --osv "$osv"
 
       - name: npm lock
