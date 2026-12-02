@@ -143,6 +143,7 @@ const OP = seed(2);
 const SERVER = seed(3);
 const serverPin = pub(SERVER);
 const rootPin = pub(ROOT);
+const ANY = { allowAnyServerKey: true };
 
 function expectError(fn: () => unknown): WarrenDirectoryError {
   try {
@@ -171,9 +172,11 @@ describe('verifyMultihopDirectory happy path', () => {
   });
 
   it('expiry boundary', () => {
-    const dir = verifyMultihopDirectory(mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]), [
-      serverPin,
-    ]);
+    const dir = verifyMultihopDirectory(
+      mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]),
+      [serverPin],
+      [rootPin],
+    );
     expect(isDirectoryExpired(dir, dir.expiresAt - 1)).toBe(false);
     expect(isDirectoryExpired(dir, dir.expiresAt)).toBe(true);
   });
@@ -187,18 +190,28 @@ describe('verifyMultihopDirectory rejections', () => {
     );
   });
 
-  it('accepts an unpinned directory on first use (TOFU) when no pins are given', () => {
+  it('accepts an unpinned directory only when the caller allows any key', () => {
     const json = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]);
-    const dir = verifyMultihopDirectory(json);
+    const dir = verifyMultihopDirectory(json, undefined, undefined, { allowAnyServerKey: true });
     expect(dir.exits).toHaveLength(1);
+  });
+
+  it('pins the product server key and root when the caller names none', () => {
+    const json = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]);
+    expect(expectError(() => verifyMultihopDirectory(json)).code).toBe('server_pubkey_mismatch');
+    expect(expectError(() => verifyMultihopDirectory(json, [serverPin])).code).toBe(
+      'bad_operational_cert',
+    );
+    expect(verifyMultihopDirectory(json, [serverPin], [rootPin]).exits).toHaveLength(1);
   });
 
   it('rejects a non-hex envelope signature with invalid_hex', () => {
     const forged = JSON.parse(mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]));
     forged.signature_hex = 'zz'.repeat(64);
-    expect(expectError(() => verifyMultihopDirectory(JSON.stringify(forged))).code).toBe(
-      'invalid_hex',
-    );
+    expect(
+      expectError(() => verifyMultihopDirectory(JSON.stringify(forged), undefined, undefined, ANY))
+        .code,
+    ).toBe('invalid_hex');
   });
 
   it('rejects a ZIP215-only envelope signature (non-canonical R encoding)', () => {
@@ -209,35 +222,38 @@ describe('verifyMultihopDirectory rejections', () => {
     const forged = JSON.parse(mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]));
     forged.server_pubkey_hex = `01${'00'.repeat(31)}`;
     forged.signature_hex = `ee${'ff'.repeat(30)}7f${'00'.repeat(32)}`;
-    expect(expectError(() => verifyMultihopDirectory(JSON.stringify(forged))).code).toBe(
-      'bad_envelope_signature',
-    );
+    expect(
+      expectError(() => verifyMultihopDirectory(JSON.stringify(forged), undefined, undefined, ANY))
+        .code,
+    ).toBe('bad_envelope_signature');
   });
 
   it('rejects an unsupported version', () => {
     const json = mint(ROOT, OP, SERVER, []).replace('"version":2', '"version":1');
-    expect(expectError(() => verifyMultihopDirectory(json, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(json, [serverPin], [rootPin])).code).toBe(
       'unsupported_version',
     );
   });
 
   it('rejects a too-long validity window', () => {
     const json = mint(ROOT, OP, SERVER, [], { expiresAt: 1000 + 7 * 24 * 60 * 60 + 1 });
-    expect(expectError(() => verifyMultihopDirectory(json, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(json, [serverPin], [rootPin])).code).toBe(
       'validity_too_long',
     );
   });
 
   it('rejects a tampered envelope', () => {
     const json = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100)]).replace('"City"', '"Citx"');
-    expect(expectError(() => verifyMultihopDirectory(json, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(json, [serverPin], [rootPin])).code).toBe(
       'bad_envelope_signature',
     );
   });
 
   it('rejects an unknown top-level field', () => {
     const json = mint(ROOT, OP, SERVER, []).replace('{', '{"surprise":true,');
-    expect(expectError(() => verifyMultihopDirectory(json, [serverPin])).code).toBe('json');
+    expect(expectError(() => verifyMultihopDirectory(json, [serverPin], [rootPin])).code).toBe(
+      'json',
+    );
   });
 
   it('rejects a bad operational certificate against a pinned root', () => {
@@ -262,28 +278,30 @@ describe('verifyMultihopDirectory drops un-vouched nodes', () => {
 
   it('drops a node with a forged attestation', () => {
     const json = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100, { attestationSeed: seed(99) })]);
-    expect(verifyMultihopDirectory(json, [serverPin]).exits).toHaveLength(0);
+    expect(verifyMultihopDirectory(json, [serverPin], [rootPin]).exits).toHaveLength(0);
   });
 
   it('drops a node whose country was relabeled after attestation', () => {
     const n = node(OP, 10, 'RO', 100);
     n.country = 'DE';
-    expect(verifyMultihopDirectory(mint(ROOT, OP, SERVER, [n]), [serverPin]).exits).toHaveLength(0);
+    expect(
+      verifyMultihopDirectory(mint(ROOT, OP, SERVER, [n]), [serverPin], [rootPin]).exits,
+    ).toHaveLength(0);
   });
 
   it('drops a node with a forged relay descriptor', () => {
     const json = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100, { badRelaySig: true })]);
-    expect(verifyMultihopDirectory(json, [serverPin]).exits).toHaveLength(0);
+    expect(verifyMultihopDirectory(json, [serverPin], [rootPin]).exits).toHaveLength(0);
   });
 
   it('accepts a legacy v1 descriptor with dns_disabled=false but drops a v1 dns_disabled=true', () => {
     const ok = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100, { variant: 'v1' })]);
-    expect(verifyMultihopDirectory(ok, [serverPin]).exits[0]!.dnsDisabled).toBe(false);
+    expect(verifyMultihopDirectory(ok, [serverPin], [rootPin]).exits[0]!.dnsDisabled).toBe(false);
 
     const downgrade = mint(ROOT, OP, SERVER, [
       node(OP, 20, 'NL', 200, { variant: 'v1', dnsDisabled: true }),
     ]);
-    expect(verifyMultihopDirectory(downgrade, [serverPin]).exits).toHaveLength(0);
+    expect(verifyMultihopDirectory(downgrade, [serverPin], [rootPin]).exits).toHaveLength(0);
   });
 });
 
@@ -370,7 +388,7 @@ describe('verifyMultihopDirectory edge cert pin (server-envelope tier)', () => {
   it('rejects a swapped edge cert pin (proves it is inside the server envelope)', () => {
     const json = mint(ROOT, OP, SERVER, [node(OP, 10, 'RO', 100, { edgeCertSha256: pin })]);
     const tampered = json.replace(pin, 'cd'.repeat(32));
-    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin], [rootPin])).code).toBe(
       'bad_envelope_signature',
     );
   });
@@ -399,7 +417,7 @@ describe('verifyMultihopDirectory edge cert pin (server-envelope tier)', () => {
     ]);
     const tampered = json.replace('ro1.edge.example.net', 'evil.example.net');
 
-    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin], [rootPin])).code).toBe(
       'bad_envelope_signature',
     );
   });
@@ -433,7 +451,7 @@ describe('verifyMultihopDirectory relay tcp_fallback carrier capability', () => 
       '"endpoint":"198.51.100.10:443"',
       '"endpoint":"198.51.100.10:443","tcp_fallback":true',
     );
-    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin], [rootPin])).code).toBe(
       'bad_envelope_signature',
     );
   });
@@ -474,7 +492,7 @@ describe('verifyMultihopDirectory relay endpoint_v6 (the /v2 route)', () => {
       `"endpoint":"198.51.100.10:443","endpoint_v6":"${V6}"`,
     );
 
-    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin])).code).toBe(
+    expect(expectError(() => verifyMultihopDirectory(tampered, [serverPin], [rootPin])).code).toBe(
       'bad_envelope_signature',
     );
   });

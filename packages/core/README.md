@@ -31,8 +31,8 @@ npm install @warrenbrowse/sdk-core
 
 ### Discovery
 
-- `verifySignedRelayList(signedJson, pinnedServerPubkeys?)` verifies the v8 signed list (strict RFC8032 Ed25519 over the canonical payload, version and 7-day validity checks, `deny_unknown_fields`) and resolves dialable relays. Anti-rollback (`generation`) and expiry (`isExpired`) are caller-enforced.
-- `verifyMultihopDirectory(json, serverPins?, rootPins?)` verifies the v2 multi-hop directory PKI chain (envelope, operational cert, per-node relay/exit/attestation signatures); `isDirectoryExpired`.
+- `verifySignedRelayList(signedJson, pinnedServerPubkeys?, { allowAnyServerKey? })` verifies the v8 signed list (strict RFC8032 Ed25519 over the canonical payload, version and 7-day validity checks, `deny_unknown_fields`) and resolves dialable relays. Anti-rollback (`generation`) and expiry (`isExpired`) are caller-enforced. With no pin given, the product keys are pinned; `allowAnyServerKey` is the explicit opt-in to trust any signer.
+- `verifyMultihopDirectory(json, serverPins?, rootPins?, { allowAnyServerKey? })` verifies the v2 multi-hop directory PKI chain (envelope, operational cert, per-node relay/exit/attestation signatures); `isDirectoryExpired`. Unnamed pins default to the product server key and root, the same way.
 - `acceptSignedRelayList` / `acceptMultihopDirectory` add the full acceptance policy on top of verification: expiry against the wall clock, an anti-rollback `GenerationStore` floor and `ServerKeyStore` TOFU pinning (in-memory implementations provided; supply persistent ones to survive restarts), mirroring the Rust client flow.
 - `selectExit` / `selectExitWeighted` / `selectExitForAttempt` with `ExitQuery` (country/city, IP availability, IPv6 egress).
 

@@ -84,7 +84,8 @@ async function egressThrough(label, opts) {
 
 // Confirm the fleet actually has distinct entry/exit nodes for this pair.
 const client = new WarrenApiClient({ baseUrl: API_BASE });
-const dir = verifyMultihopDirectory(await client.multihopDirectory(), [PIN], []);
+// Pinned to the product root, which the verifier defaults to.
+const dir = verifyMultihopDirectory(await client.multihopDirectory(), [PIN]);
 const exitNode = dir.exits.find((e) => e.country === EXIT);
 const entryNode = dir.exits.find((e) => e.country === ENTRY);
 if (!exitNode || !entryNode) {

@@ -1,6 +1,8 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { verifyExitDescriptorPq } from '../edge/pq-descriptor.js';
+import { MULTIHOP_ROOT_PUBKEYS_HEX, SERVER_PUBKEYS_HEX } from '../product.js';
+import { pinsOrProduct } from './verify.js';
 
 /** Directory wire version this verifier accepts. */
 export const MULTIHOP_DIRECTORY_VERSION = 2;
@@ -434,15 +436,22 @@ function vouchNode(operational: Uint8Array, n: CanonicalNode): NodeVouch | null 
  * failing any of those is dropped (`dropped` counts them). Anti-rollback
  * (`generation`) and expiry ({@link isDirectoryExpired}) are caller-enforced.
  *
- * @param expectedServerPubkeys Pinned online server keys (empty = trust on first use).
- * @param expectedRootPubkeys Pinned offline root keys (empty = trust on first use).
+ * @param expectedServerPubkeys Pinned online server keys; omitted or empty, the
+ *   product's ({@link SERVER_PUBKEYS_HEX}).
+ * @param expectedRootPubkeys Pinned offline root keys; omitted or empty, the
+ *   product's ({@link MULTIHOP_ROOT_PUBKEYS_HEX}).
+ * @param options `allowAnyServerKey` trusts any server key and any root a set
+ *   left unnamed (trust on first use): a test or a private deployment only.
  * @throws {WarrenDirectoryError}
  */
 export function verifyMultihopDirectory(
   json: string,
   expectedServerPubkeys?: readonly string[],
   expectedRootPubkeys?: readonly string[],
+  options: { allowAnyServerKey?: boolean } = {},
 ): VerifiedDirectory {
+  const serverPins = pinsOrProduct(expectedServerPubkeys, SERVER_PUBKEYS_HEX, options);
+  const rootPins = pinsOrProduct(expectedRootPubkeys, MULTIHOP_ROOT_PUBKEYS_HEX, options);
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
@@ -484,9 +493,9 @@ export function verifyMultihopDirectory(
   const expiresAt = asU64(top.expires_at, 'expires_at');
   const nodes = asArray(top.nodes, 'nodes').map(validateNode);
 
-  if (expectedServerPubkeys && expectedServerPubkeys.length > 0) {
+  if (serverPins) {
     const got = serverPubkeyHex.toLowerCase();
-    if (!expectedServerPubkeys.some((p) => p.toLowerCase() === got)) {
+    if (!serverPins.some((p) => p.toLowerCase() === got)) {
       throw new WarrenDirectoryError(
         'server_pubkey_mismatch',
         'directory server pubkey not pinned',
@@ -526,10 +535,11 @@ export function verifyMultihopDirectory(
     throw new WarrenDirectoryError('validity_too_long', 'directory validity window exceeds 7 days');
   }
 
-  // (2) operational certificate against the pinned root (empty = TOFU).
+  // (2) operational certificate against the pinned root (none only when the
+  // caller allows any key).
   const operational = pubkey(operationalPubkeyHex);
-  if (expectedRootPubkeys && expectedRootPubkeys.length > 0) {
-    const certOk = expectedRootPubkeys.some((rootHex) => {
+  if (rootPins) {
+    const certOk = rootPins.some((rootHex) => {
       let root: Uint8Array;
       try {
         root = pubkey(rootHex);

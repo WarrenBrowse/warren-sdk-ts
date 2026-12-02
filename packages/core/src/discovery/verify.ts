@@ -1,6 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { decodeAddress } from '../identity/ss58.js';
+import { SERVER_PUBKEYS_HEX } from '../product.js';
 import { WarrenDiscoveryError } from './errors.js';
 import type { Relay, VerifiedRelayList } from './relay.js';
 
@@ -225,6 +226,19 @@ function resolveRelay(node: CanonicalNode): Relay {
 }
 
 /**
+ * The keys a verifier pins: the caller's when it names some, else `product`,
+ * else none when the caller allows any key.
+ */
+export function pinsOrProduct(
+  given: readonly string[] | undefined,
+  product: readonly string[],
+  options: { allowAnyServerKey?: boolean },
+): readonly string[] | undefined {
+  if (given && given.length > 0) return given;
+  return options.allowAnyServerKey ? undefined : product;
+}
+
+/**
  * Verifies a Warren signed relay list (v10) and returns its resolved relays.
  *
  * Checks the version, the Ed25519 signature over the canonical payload, and the
@@ -237,13 +251,17 @@ function resolveRelay(node: CanonicalNode): Relay {
  *
  * @param signedJson The raw signed-list JSON string.
  * @param expectedServerPubkeys Pinned server pubkeys (64-char hex). When omitted
- *   or empty, any validly signed list is accepted (trust on first use).
+ *   or empty, the product's keys ({@link SERVER_PUBKEYS_HEX}).
+ * @param options `allowAnyServerKey` accepts a list signed by any key when no
+ *   pin is given (trust on first use): a test or a private deployment only.
  * @throws {WarrenDiscoveryError}
  */
 export function verifySignedRelayList(
   signedJson: string,
   expectedServerPubkeys?: readonly string[],
+  options: { allowAnyServerKey?: boolean } = {},
 ): VerifiedRelayList {
+  const pins = pinsOrProduct(expectedServerPubkeys, SERVER_PUBKEYS_HEX, options);
   let parsed: unknown;
   try {
     parsed = JSON.parse(signedJson);
@@ -277,9 +295,9 @@ export function verifySignedRelayList(
   const expiresAt = asU64(top.expires_at, 'expires_at');
   const nodes = asArray(top.nodes, 'nodes').map(validateNode);
 
-  if (expectedServerPubkeys && expectedServerPubkeys.length > 0) {
+  if (pins) {
     const got = serverPubkeyHex.toLowerCase();
-    if (!expectedServerPubkeys.some((p) => p.toLowerCase() === got)) {
+    if (!pins.some((p) => p.toLowerCase() === got)) {
       fail('server_pubkey_mismatch', 'relay list is signed by an unpinned key');
     }
   }

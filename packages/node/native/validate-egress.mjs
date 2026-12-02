@@ -18,8 +18,9 @@ const PIN =
   process.env.WARREN_SERVER_PUBKEY_PIN ??
   (API_BASE === apiBaseUrl
     ? '4c2c9253c426ae4db4cc88703f9ac802a020420c7fea6479c87af530ada72c3e'
-    : verifySignedRelayList(await new WarrenApiClient({ baseUrl: API_BASE }).exits())
-        .serverPubkeyHex);
+    : verifySignedRelayList(await new WarrenApiClient({ baseUrl: API_BASE }).exits(), undefined, {
+        allowAnyServerKey: true,
+      }).serverPubkeyHex);
 const ECHO_URL = 'http://checkip.amazonaws.com/';
 
 // A SOCKS5 CONNECT to ip:port through the listener, authenticated with the

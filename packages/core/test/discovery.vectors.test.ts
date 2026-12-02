@@ -29,8 +29,17 @@ describe('verifySignedRelayList golden vector', () => {
     expect(relay.addrs).toEqual(exp.addrs);
   });
 
-  it('verifies without a pin (trust on first use)', () => {
-    expect(verifySignedRelayList(SIGNED_JSON).relays).toHaveLength(1);
+  it('verifies without a pin only when the caller allows any key', () => {
+    expect(
+      verifySignedRelayList(SIGNED_JSON, undefined, { allowAnyServerKey: true }).relays,
+    ).toHaveLength(1);
+  });
+
+  it('pins the product key when the caller names none', () => {
+    for (const pins of [undefined, []]) {
+      const err = catchError(() => verifySignedRelayList(SIGNED_JSON, pins));
+      expect((err as WarrenDiscoveryError).code).toBe('server_pubkey_mismatch');
+    }
   });
 });
 

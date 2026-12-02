@@ -146,7 +146,9 @@ export function acceptSignedRelayList(
   signedJson: string,
   options: AcceptOptions = {},
 ): VerifiedRelayList {
-  const verified = verifySignedRelayList(signedJson, effectivePins(options));
+  const verified = verifySignedRelayList(signedJson, effectivePins(options), {
+    allowAnyServerKey: options.allowAnyServerKey === true,
+  });
   const now = options.now ?? Math.floor(Date.now() / 1000);
   finishAccept(
     options,
@@ -177,6 +179,7 @@ export function acceptMultihopDirectory(
     json,
     effectivePins(options),
     effectiveRootPins(options),
+    { allowAnyServerKey: options.allowAnyServerKey === true },
   );
   const now = options.now ?? Math.floor(Date.now() / 1000);
   finishAccept(
