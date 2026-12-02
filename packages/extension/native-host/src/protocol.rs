@@ -299,6 +299,34 @@ impl TunnelExit {
     }
 }
 
+/// Where the helper's own tunnel stands against the location its connect
+/// chose, as the signed exit list serves it. Names no exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinStatus {
+    /// A session through the chosen location is up.
+    OnPin,
+    /// No session yet, dialling within the chosen location.
+    Connecting,
+    /// No session: the signed exit list withdraws the chosen location.
+    Unavailable,
+    /// The signed exit list withdraws the chosen location and a session
+    /// through another one is up until it is back.
+    Outside,
+}
+
+impl PinStatus {
+    /// The wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PinStatus::OnPin => "on_pin",
+            PinStatus::Connecting => "connecting",
+            PinStatus::Unavailable => "unavailable",
+            PinStatus::Outside => "outside",
+        }
+    }
+}
+
 /// One selectable exit location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitLocation {
@@ -321,12 +349,19 @@ pub fn hello_answer(id: &Value) -> Value {
 /// `via` is `"system"` and `exit` names that tunnel's exit, or is absent when
 /// unknown: the helper's own exit carries none of the traffic then. Additive,
 /// like `exit`: an older extension ignores `via`.
+///
+/// While the helper's own tunnel carries the traffic and is held through the
+/// signed exit list, `pin` says where it stands against the location the
+/// connect chose ([`PinStatus`]), and `own_exit` is where its live session
+/// leaves, which `outside` makes another location than the one chosen.
+/// Additive in the same way: an older extension ignores `pin`.
 #[must_use]
 pub fn status_answer(
     id: &Value,
     state: HostState,
     endpoints: Option<&Endpoints>,
     own_exit: Option<&TunnelExit>,
+    pin: Option<PinStatus>,
     route: &crate::session::TunnelRoute,
 ) -> Value {
     let mut value = json!({ "id": id, "ok": true, "type": "status", "state": state.as_str() });
@@ -334,7 +369,12 @@ pub fn status_answer(
         value["endpoints"] = endpoints.to_json();
     }
     let exit = match route {
-        crate::session::TunnelRoute::Own => own_exit,
+        crate::session::TunnelRoute::Own => {
+            if let Some(pin) = pin {
+                value["pin"] = json!(pin.as_str());
+            }
+            own_exit
+        }
         crate::session::TunnelRoute::System(system_exit) => {
             value["via"] = json!("system");
             system_exit.as_ref()
@@ -556,6 +596,7 @@ mod tests {
                 HostState::Connected,
                 Some(&endpoints),
                 None,
+                None,
                 &crate::session::TunnelRoute::Own
             ),
             json!({ "id": 2, "ok": true, "type": "status", "state": "connected",
@@ -565,6 +606,7 @@ mod tests {
             status_answer(
                 &json!(3),
                 HostState::Disconnected,
+                None,
                 None,
                 None,
                 &crate::session::TunnelRoute::Own
@@ -610,12 +652,68 @@ mod tests {
                 HostState::Connected,
                 Some(&endpoints),
                 Some(&exit),
+                None,
                 &crate::session::TunnelRoute::Own
             ),
             json!({ "id": 6, "ok": true, "type": "status", "state": "connected",
                     "endpoints": { "socks5": "127.0.0.1:1080" },
                     "exit": { "country": "RO", "city": "Bucharest" } })
         );
+    }
+
+    #[test]
+    fn a_status_says_where_the_own_tunnel_stands_against_its_chosen_location() {
+        let fallback = TunnelExit {
+            country: "DE".into(),
+            city: "Frankfurt".into(),
+        };
+        assert_eq!(
+            status_answer(
+                &json!(7),
+                HostState::Connected,
+                None,
+                Some(&fallback),
+                Some(PinStatus::Outside),
+                &crate::session::TunnelRoute::Own
+            ),
+            json!({ "id": 7, "ok": true, "type": "status", "state": "connected",
+                    "pin": "outside",
+                    "exit": { "country": "DE", "city": "Frankfurt" } })
+        );
+        assert_eq!(
+            status_answer(
+                &json!(8),
+                HostState::Reconnecting,
+                None,
+                None,
+                Some(PinStatus::Unavailable),
+                &crate::session::TunnelRoute::Own
+            ),
+            json!({ "id": 8, "ok": true, "type": "status", "state": "reconnecting",
+                    "pin": "unavailable" })
+        );
+        for (pin, wire) in [
+            (PinStatus::OnPin, "on_pin"),
+            (PinStatus::Connecting, "connecting"),
+            (PinStatus::Unavailable, "unavailable"),
+            (PinStatus::Outside, "outside"),
+        ] {
+            assert_eq!(pin.as_str(), wire);
+        }
+    }
+
+    #[test]
+    fn a_status_standing_aside_says_nothing_of_the_own_tunnels_pin() {
+        let answer = status_answer(
+            &json!(9),
+            HostState::Connected,
+            None,
+            None,
+            Some(PinStatus::Outside),
+            &crate::session::TunnelRoute::System(None),
+        );
+        assert_eq!(answer["via"], "system");
+        assert!(answer.get("pin").is_none());
     }
 
     #[test]

@@ -226,6 +226,46 @@ describe('HostSession', () => {
     expect(sent.at(-1)).not.toHaveProperty('exit');
   });
 
+  it('names the exit a held tunnel leaves through and where it stands, in status', async () => {
+    const chosen = { country: 'NL', city: 'Amsterdam' };
+    const fallback = { country: 'DE', city: 'Frankfurt' };
+    const tunnel = Object.assign(new FakeTunnel(undefined, AUTH, chosen), {
+      pin: 'outside' as string | undefined,
+      inUse: fallback as ExtensionTunnelExit | undefined,
+      async pinState() {
+        return this.pin as 'outside' | undefined;
+      },
+      async exitInUse() {
+        return this.inUse;
+      },
+    });
+    const { session, sent } = makeSession(tunnel);
+    await session.handle({ id: 1, type: 'connect', mnemonic: M });
+    expect(sent.at(-1)).toMatchObject({ id: 1, ok: true, exit: chosen });
+
+    await session.handle({ id: 2, type: 'status' });
+    expect(sent.at(-1)).toMatchObject({
+      id: 2,
+      state: 'connected',
+      pin: 'outside',
+      exit: fallback,
+    });
+
+    tunnel.pin = 'unavailable';
+    tunnel.inUse = undefined;
+    await session.handle({ id: 3, type: 'status' });
+    expect(sent.at(-1)).toMatchObject({ id: 3, pin: 'unavailable' });
+    expect(sent.at(-1), 'no session leaves anywhere').not.toHaveProperty('exit');
+
+    tunnel.pin = undefined;
+    await session.handle({ id: 4, type: 'status' });
+    expect(sent.at(-1), 'a fixed session keeps the exit it connected to').toMatchObject({
+      id: 4,
+      exit: chosen,
+    });
+    expect(sent.at(-1)).not.toHaveProperty('pin');
+  });
+
   it('names no exit when its tunnel reports none or a malformed one', async () => {
     const malformed = { country: 42, city: 'Bucharest' } as unknown as ExtensionTunnelExit;
     for (const tunnel of [new FakeTunnel(), new FakeTunnel(undefined, AUTH, malformed)]) {

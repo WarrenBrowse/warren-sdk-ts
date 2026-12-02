@@ -20,8 +20,9 @@ use warren_sdk::identity::WarrenIdentity;
 use warren_sdk::net::{ForwardedPort, MapProto, ProxyConfig};
 use warren_sdk::transport::{FatalCause, MultihopMetricsSnapshot};
 use warren_sdk::{
-    BuildError, Circuit, ConnectionState, FileGenerationStore, FileServerKeyStore, ProxyHandle,
-    SdkError, SupervisedForwardedPort, SupervisedProxyHandle, TunnelState, WarrenClient,
+    BuildError, Circuit, ConnectionState, ExitPlace, FileGenerationStore, FileServerKeyStore,
+    PinState, ProxyHandle, SdkError, SupervisedForwardedPort, SupervisedProxyHandle, TunnelState,
+    WarrenClient,
 };
 
 use lifecycle::{BeginConnectError, FinishConnect, SessionSlot};
@@ -268,6 +269,26 @@ fn tunnel_exit(exit: &VerifiedExit) -> TunnelExit {
     }
 }
 
+/// Names the place a pinned session leaves through as `exitInUse()` reports
+/// it: its country code upper-cased, and its city.
+fn place_exit(place: &ExitPlace) -> TunnelExit {
+    TunnelExit {
+        country: place.country.to_ascii_uppercase(),
+        city: place.city.clone(),
+    }
+}
+
+/// The name `pinState()` gives a pinned datapath's state, the spelling of the
+/// extension protocol's `pin`.
+fn pin_state_name(state: PinState) -> &'static str {
+    match state {
+        PinState::OnPin => "on_pin",
+        PinState::Connecting => "connecting",
+        PinState::PinnedLocationUnavailable => "unavailable",
+        PinState::OutsidePin => "outside",
+    }
+}
+
 /// A point-in-time snapshot of the multihop session counters. Only available
 /// on the one-shot datapath (`connect({ supervised: false })`); `null` on the
 /// self-healing datapath, which the engine does not currently instrument with
@@ -491,6 +512,9 @@ struct ConnectedSession {
     state_forwarder: Option<tokio::task::JoinHandle<()>>,
     /// The exit the session was built to, `None` on the failover datapath.
     exit: Option<TunnelExit>,
+    /// Whether the session is held through the signed exit list, which then
+    /// says where it stands and where it leaves.
+    pinned: bool,
 }
 
 impl ConnectedSession {
@@ -789,6 +813,39 @@ impl WarrenProxy {
             .flatten()
     }
 
+    /// Where a session held through the signed exit list stands against the
+    /// location its connect chose: `"on_pin"`, `"connecting"`,
+    /// `"unavailable"` (the list withdraws it) or `"outside"` (withdrawn, and
+    /// a session through another location is up until it is back). `null`
+    /// for a session whose exit is fixed at connect, or while not connected.
+    #[napi]
+    pub async fn pin_state(&self) -> Option<String> {
+        self.slot
+            .with_connected(|s| match &s.proxy {
+                ProxySession::Supervised(h) if s.pinned => {
+                    Some(pin_state_name(h.pin_state()).to_owned())
+                }
+                _ => None,
+            })
+            .await
+            .flatten()
+    }
+
+    /// Where the live session of a session held through the signed exit list
+    /// leaves: after a move, the location it moved to, never the one
+    /// `connect()` named. `null` with no session up, for a session whose exit
+    /// is fixed at connect, or while not connected.
+    #[napi]
+    pub async fn exit_in_use(&self) -> Option<TunnelExit> {
+        self.slot
+            .with_connected(|s| match &s.proxy {
+                ProxySession::Supervised(h) if s.pinned => h.exit_in_use().as_ref().map(place_exit),
+                _ => None,
+            })
+            .await
+            .flatten()
+    }
+
     /// Proves live egress THROUGH the tunnel: runs the engine's SOCKS5
     /// egress-proof, the doc-62 contract in `warren_sdk::socks_egress` (the
     /// listener first proves it holds the session's credentials, then a bounded
@@ -919,6 +976,7 @@ impl WarrenProxy {
 
         let failover = options.failover_exit_pubkey_hexes.unwrap_or_default();
         let mut landing = None;
+        let mut pinned = false;
         let proxy = if failover.is_empty() {
             let mut exit = self.resolve_single_exit(options.selector.as_ref()).await?;
             // Every supervised connect is held through the signed exit list
@@ -951,6 +1009,7 @@ impl WarrenProxy {
                 })?;
             }
             if let Some((pin, policy)) = pin {
+                pinned = true;
                 if exit.dns_disabled && cfg.dns_server.is_none() {
                     return Err(map_sdk_error(SdkError::ExitDnsDisabled));
                 }
@@ -996,6 +1055,7 @@ impl WarrenProxy {
             proxy,
             state_forwarder,
             exit: landing,
+            pinned,
         })
     }
 
@@ -1535,6 +1595,32 @@ mod tests {
         assert_eq!(
             dialed.endpoint, heavy_second.endpoint,
             "the heavier entry must win regardless of list position"
+        );
+    }
+
+    #[test]
+    fn the_sdks_pin_states_are_named_as_the_extension_protocol_spells_them() {
+        assert_eq!(pin_state_name(PinState::OnPin), "on_pin");
+        assert_eq!(pin_state_name(PinState::Connecting), "connecting");
+        assert_eq!(
+            pin_state_name(PinState::PinnedLocationUnavailable),
+            "unavailable"
+        );
+        assert_eq!(pin_state_name(PinState::OutsidePin), "outside");
+    }
+
+    #[test]
+    fn names_the_place_in_use_by_its_upper_case_country_and_its_city() {
+        let place = ExitPlace {
+            country: "de".to_owned(),
+            city: "Frankfurt".to_owned(),
+        };
+        assert_eq!(
+            place_exit(&place),
+            TunnelExit {
+                country: "DE".to_owned(),
+                city: "Frankfurt".to_owned(),
+            }
         );
     }
 

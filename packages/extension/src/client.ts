@@ -8,6 +8,7 @@ import {
   type ExtensionEntryQuery,
   type ExtensionExitLocation,
   type ExtensionExitQuery,
+  type ExtensionPinState,
   type ExtensionProxyAuth,
   type ExtensionTunnelExit,
   type ExtensionTunnelVia,
@@ -16,6 +17,7 @@ import {
   type HostRequest,
   type HostResponse,
   parseHostMessage,
+  parsePinState,
   parseTunnelExit,
 } from './protocol.js';
 import {
@@ -552,17 +554,23 @@ export class WarrenBrowserVpn {
      * tunnel; `exit` is then that tunnel's. */
     via?: ExtensionTunnelVia;
     exit?: ExtensionTunnelExit;
+    /** Where the host's own tunnel stands against its chosen location, from a
+     * host that holds it through the signed exit list; `exit` is then where
+     * its live session leaves. */
+    pin?: ExtensionPinState;
   }> {
     const res = await this.asking(() => this.request({ type: 'status' }));
     if (res.type !== 'status') {
       throw new WarrenExtensionError('protocol', 'unexpected host response to status');
     }
     const exit = parseTunnelExit(res.exit);
+    const pin = res.via === 'system' ? undefined : parsePinState(res.pin);
     return {
       state: res.state,
       ...(res.endpoints ? { endpoints: res.endpoints } : {}),
       ...(res.via === 'system' ? { via: 'system' as const } : {}),
       ...(exit ? { exit } : {}),
+      ...(pin ? { pin } : {}),
     };
   }
 

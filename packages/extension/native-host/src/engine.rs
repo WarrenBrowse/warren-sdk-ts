@@ -15,16 +15,17 @@ use warren_sdk::identity::WarrenIdentity;
 use warren_sdk::net::ProxyConfig;
 use warren_sdk::product::{self, Channel};
 use warren_sdk::{
-    Circuit, ConnectionState, ExitPin, FileGenerationStore, FileServerKeyStore, PinPolicy,
-    ProxyListeners, SdkError, SupervisedProxyHandle, WarrenClient, WarrenClientBuilder,
+    Circuit, ConnectionState, ExitPin, ExitPlace, FileGenerationStore, FileServerKeyStore,
+    PinPolicy, PinState, ProxyListeners, SdkError, SupervisedProxyHandle, WarrenClient,
+    WarrenClientBuilder,
 };
 use zeroize::Zeroizing;
 
 use crate::protocol::{
-    DeviceHandoff, Endpoints, EntryQuery, ExitLocation, ExitQuery, HostState, TunnelExit,
+    DeviceHandoff, Endpoints, EntryQuery, ExitLocation, ExitQuery, HostState, PinStatus, TunnelExit,
 };
 use crate::session::{
-    ConnectOptions, ErrorCode, HostBackend, HostError, HostTunnel, Listeners, StateSink,
+    ConnectOptions, ErrorCode, HostBackend, HostError, HostTunnel, Listeners, OwnPath, StateSink,
     TunnelInit, TunnelRoute,
 };
 
@@ -209,6 +210,27 @@ fn system_exit(exit: &warren_sdk::SystemExit) -> Option<TunnelExit> {
     })
 }
 
+/// Where the SDK's pinned datapath stands, as the extension reads it.
+#[must_use]
+pub fn pin_status(state: PinState) -> PinStatus {
+    match state {
+        PinState::OnPin => PinStatus::OnPin,
+        PinState::Connecting => PinStatus::Connecting,
+        PinState::PinnedLocationUnavailable => PinStatus::Unavailable,
+        PinState::OutsidePin => PinStatus::Outside,
+    }
+}
+
+/// Names the place a pinned datapath's live session leaves through as the
+/// extension shows it, the country code upper-case.
+#[must_use]
+pub fn place_exit(place: &ExitPlace) -> TunnelExit {
+    TunnelExit {
+        country: place.country.to_ascii_uppercase(),
+        city: place.city.clone(),
+    }
+}
+
 /// Names `exit` as the extension shows it: the relay list's country code
 /// upper-cased, and its city.
 #[must_use]
@@ -361,6 +383,7 @@ impl HostBackend for EngineBackend {
             client: Arc::new(build(builder)?),
             on_state,
             live: None,
+            pinned: false,
         })
     }
 
@@ -404,6 +427,9 @@ pub struct EngineTunnel {
     client: Arc<Client>,
     on_state: StateSink,
     live: Option<(SupervisedProxyHandle, tokio::task::JoinHandle<()>)>,
+    /// Whether the live datapath is held through the signed exit list, which
+    /// then says where it stands and where its session leaves.
+    pinned: bool,
 }
 
 impl EngineTunnel {
@@ -510,6 +536,7 @@ impl HostTunnel for EngineTunnel {
         // as a preferring pin. A circuit an entry selector composed has no
         // pinned form, and keeps its one exit.
         let pin = dial_pin(&query, &exit).filter(|_| composed_by_entry.is_none());
+        let pinned = pin.is_some();
         let handle = match pin {
             Some((pin, policy)) => {
                 if exits
@@ -558,7 +585,16 @@ impl HostTunnel for EngineTunnel {
             }
         });
         self.live = Some((handle, forwarder));
+        self.pinned = pinned;
         Ok(listeners)
+    }
+
+    fn own_path(&self) -> Option<OwnPath> {
+        let (handle, _) = self.live.as_ref().filter(|_| self.pinned)?;
+        Some(OwnPath {
+            pin: pin_status(handle.pin_state()),
+            exit: handle.exit_in_use().as_ref().map(place_exit),
+        })
     }
 
     fn route(&self) -> TunnelRoute {
@@ -585,6 +621,32 @@ mod tests {
     use warren_sdk::api::{HttpRequest, HttpResponse, TransportError};
 
     use super::*;
+
+    #[test]
+    fn the_sdks_pin_states_read_as_the_wire_names_them() {
+        assert_eq!(pin_status(PinState::OnPin), PinStatus::OnPin);
+        assert_eq!(pin_status(PinState::Connecting), PinStatus::Connecting);
+        assert_eq!(
+            pin_status(PinState::PinnedLocationUnavailable),
+            PinStatus::Unavailable
+        );
+        assert_eq!(pin_status(PinState::OutsidePin), PinStatus::Outside);
+    }
+
+    #[test]
+    fn the_place_in_use_is_named_by_its_upper_case_country_and_its_city() {
+        let place = ExitPlace {
+            country: "de".into(),
+            city: "Frankfurt".into(),
+        };
+        assert_eq!(
+            place_exit(&place),
+            TunnelExit {
+                country: "DE".into(),
+                city: "Frankfurt".into()
+            }
+        );
+    }
 
     #[test]
     fn a_system_exit_is_named_only_with_its_country_and_city() {

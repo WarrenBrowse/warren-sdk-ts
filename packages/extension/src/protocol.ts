@@ -27,6 +27,14 @@
  * browser, and `exit` then names that tunnel's exit (or is absent when
  * unknown), never the one the host had dialled. Additive in the same way.
  *
+ * The status answer may also carry `pin` while the host's own tunnel is held
+ * through the signed exit list: where it stands against the location the
+ * connect chose ({@link ExtensionPinState}). `exit` is then where its live
+ * session leaves, which `outside` makes another location than the one chosen,
+ * and is absent with no session. Additive in the same way: an older extension
+ * ignores it, and a newer one reads its absence, or an unknown value, as a
+ * host that does not say.
+ *
  * The connect request may carry `device`: the browser install's identity in
  * the account's device registry (warren-core doc 115), which the extension
  * owns and keeps. The host registers its tunnel as that device, so one browser
@@ -105,6 +113,25 @@ export interface ExtensionTunnelExit {
   /** ISO 3166-1 alpha-2 country code, upper-case. */
   country: string;
   city: string;
+}
+
+/**
+ * Where the host's own tunnel stands against the location its connect chose:
+ * `on_pin` (a session through it is up), `connecting` (no session yet, dialling
+ * within it), `unavailable` (the signed exit list withdraws it, no session) or
+ * `outside` (withdrawn, and a session through another location is up until it
+ * is back, which the host returns to on its own).
+ */
+export type ExtensionPinState = 'on_pin' | 'connecting' | 'unavailable' | 'outside';
+
+/** Reads a `pin` field from the host, or `undefined` when absent or unknown. */
+export function parsePinState(value: unknown): ExtensionPinState | undefined {
+  return value === 'on_pin' ||
+    value === 'connecting' ||
+    value === 'unavailable' ||
+    value === 'outside'
+    ? value
+    : undefined;
 }
 
 /**
@@ -196,6 +223,9 @@ export type HostResponse =
       /** The live tunnel's exit (the system tunnel's with `via`); absent with no
        * tunnel or an unknown exit. */
       exit?: ExtensionTunnelExit;
+      /** Where the host's own tunnel stands against its chosen location;
+       * absent with `via`, and from a tunnel whose exit is fixed at connect. */
+      pin?: ExtensionPinState;
     }
   | {
       id: number;

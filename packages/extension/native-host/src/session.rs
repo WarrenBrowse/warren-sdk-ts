@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::protocol::{
     self, ConnectRequest, DeviceHandoff, Endpoints, EntryQuery, Envelope, ExitLocation, ExitQuery,
-    HostState, PROTOCOL_VERSION, Request, TunnelExit,
+    HostState, PROTOCOL_VERSION, PinStatus, Request, TunnelExit,
 };
 
 /// The stable codes an error answer carries, spelled as the Node host spells
@@ -150,6 +150,17 @@ pub enum TunnelRoute {
     System(Option<TunnelExit>),
 }
 
+/// What a tunnel held through the signed exit list says of itself: where it
+/// stands against the location its connect chose, and where its live session
+/// leaves, `None` with no session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnPath {
+    /// Where the tunnel stands against the chosen location.
+    pub pin: PinStatus,
+    /// Where the live session leaves through.
+    pub exit: Option<TunnelExit>,
+}
+
 /// One tunnel, as the session drives it.
 pub trait HostTunnel {
     /// Dials the tunnel and opens its listeners.
@@ -163,6 +174,11 @@ pub trait HostTunnel {
     /// Whose tunnel carries the listeners' clients right now.
     fn route(&self) -> TunnelRoute {
         TunnelRoute::Own
+    }
+    /// Where a tunnel held through the signed exit list stands, `None` for
+    /// one whose exit is fixed at connect, which the connect answer named.
+    fn own_path(&self) -> Option<OwnPath> {
+        None
     }
 }
 
@@ -248,11 +264,20 @@ impl<B: HostBackend> HostSession<B> {
                     .tunnel
                     .as_ref()
                     .map_or(TunnelRoute::Own, HostTunnel::route);
+                // A tunnel held through the list says where its session
+                // leaves now: after a move, never the exit it was connected
+                // to.
+                let own_path = inner.tunnel.as_ref().and_then(HostTunnel::own_path);
+                let (own_exit, pin) = match &own_path {
+                    Some(path) => (path.exit.as_ref(), Some(path.pin)),
+                    None => (inner.exit.as_ref(), None),
+                };
                 let answer = protocol::status_answer(
                     &id,
                     inner.state,
                     inner.endpoints.as_ref(),
-                    inner.exit.as_ref(),
+                    own_exit,
+                    pin,
                     &route,
                 );
                 drop(inner);
@@ -478,6 +503,8 @@ mod tests {
         sinks: Mutex<Vec<StateSink>>,
         /// What the fake tunnel reports carrying its clients.
         route: Mutex<TunnelRoute>,
+        /// What the fake tunnel reports of its pin, when held through the list.
+        own_path: Mutex<Option<OwnPath>>,
     }
 
     #[derive(Clone, Default)]
@@ -533,6 +560,10 @@ mod tests {
 
         fn route(&self) -> TunnelRoute {
             lock(&self.fake.seen.route).clone()
+        }
+
+        fn own_path(&self) -> Option<OwnPath> {
+            lock(&self.fake.seen.own_path).clone()
         }
     }
 
@@ -870,6 +901,78 @@ mod tests {
         assert_eq!(
             h.last()["exit"],
             json!({ "country": "DE", "city": "Frankfurt" })
+        );
+    }
+
+    /// A preferring pin that left its withdrawn location runs through another
+    /// one: the popup must name where the traffic leaves and say the chosen
+    /// location is under maintenance, then name the chosen one once back.
+    #[tokio::test]
+    async fn status_names_the_exit_in_use_and_the_pin_of_a_tunnel_held_through_the_list() {
+        let chosen = TunnelExit {
+            country: "NL".into(),
+            city: "Amsterdam".into(),
+        };
+        let fallback = TunnelExit {
+            country: "DE".into(),
+            city: "Frankfurt".into(),
+        };
+        let h = Harness::new(Fake {
+            exit: Some(chosen.clone()),
+            ..Fake::default()
+        });
+        h.send(connect(1)).await;
+
+        *lock(&h.seen.own_path) = Some(OwnPath {
+            pin: PinStatus::Outside,
+            exit: Some(fallback),
+        });
+        h.send(json!({ "id": 2, "type": "status" })).await;
+        assert_eq!(h.last()["pin"], "outside");
+        assert_eq!(
+            h.last()["exit"],
+            json!({ "country": "DE", "city": "Frankfurt" }),
+            "the exit the session leaves through, not the one connected to"
+        );
+
+        *lock(&h.seen.own_path) = Some(OwnPath {
+            pin: PinStatus::Unavailable,
+            exit: None,
+        });
+        h.send(json!({ "id": 3, "type": "status" })).await;
+        assert_eq!(h.last()["pin"], "unavailable");
+        assert!(
+            h.last().get("exit").is_none(),
+            "no session leaves anywhere, whatever the connect named"
+        );
+
+        *lock(&h.seen.own_path) = Some(OwnPath {
+            pin: PinStatus::OnPin,
+            exit: Some(chosen),
+        });
+        h.send(json!({ "id": 4, "type": "status" })).await;
+        assert_eq!(h.last()["pin"], "on_pin");
+        assert_eq!(
+            h.last()["exit"],
+            json!({ "country": "NL", "city": "Amsterdam" })
+        );
+    }
+
+    #[tokio::test]
+    async fn status_of_a_tunnel_fixed_at_connect_names_its_exit_and_no_pin() {
+        let h = Harness::new(Fake {
+            exit: Some(TunnelExit {
+                country: "RO".into(),
+                city: "Bucharest".into(),
+            }),
+            ..Fake::default()
+        });
+        h.send(connect(1)).await;
+        h.send(json!({ "id": 2, "type": "status" })).await;
+        assert!(h.last().get("pin").is_none());
+        assert_eq!(
+            h.last()["exit"],
+            json!({ "country": "RO", "city": "Bucharest" })
         );
     }
 

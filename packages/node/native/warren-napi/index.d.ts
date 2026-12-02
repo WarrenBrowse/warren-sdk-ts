@@ -235,6 +235,23 @@ export declare class WarrenProxy {
   fatalCause(): Promise<FatalCauseJs | null>;
 
   /**
+   * Where a session held through the signed exit list stands against the
+   * location its connect chose: `"on_pin"`, `"connecting"`, `"unavailable"`
+   * (the list withdraws it) or `"outside"` (withdrawn, and a session through
+   * another location is up until it is back). `null` for a session whose exit
+   * is fixed at connect, or while not connected.
+   */
+  pinState(): Promise<string | null>;
+
+  /**
+   * Where the live session of a session held through the signed exit list
+   * leaves: after a move, the location it moved to, never the one `connect()`
+   * named. `null` with no session up, for a session whose exit is fixed at
+   * connect, or while not connected.
+   */
+  exitInUse(): Promise<TunnelExit | null>;
+
+  /**
    * Proves live egress THROUGH the tunnel: the engine's SOCKS5 egress-proof (the
    * listener proves it holds the session's credentials, then a bounded
    * authenticated CONNECT to `1.1.1.1:443` goes through it). Resolves when egress

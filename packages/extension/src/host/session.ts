@@ -4,12 +4,14 @@ import {
   type ExtensionDevice,
   type ExtensionEndpoints,
   type ExtensionExitLocation,
+  type ExtensionPinState,
   type ExtensionProxyAuth,
   type ExtensionTunnelExit,
   type ExtensionVpnState,
   type HostDatapath,
   type HostMessage,
   type HostRequest,
+  parsePinState,
   parseTunnelExit,
 } from '../protocol.js';
 
@@ -21,6 +23,11 @@ export interface HostTunnel {
     httpProxy?: boolean;
   }): Promise<ExtensionEndpoints & ExtensionProxyAuth & { exit?: ExtensionTunnelExit }>;
   shutdown(): Promise<void>;
+  /** Where a tunnel held through the signed exit list stands against the
+   * location its connect chose; `undefined` for one whose exit is fixed. */
+  pinState?(): Promise<ExtensionPinState | undefined>;
+  /** Where such a tunnel's live session leaves; `undefined` with none up. */
+  exitInUse?(): Promise<ExtensionTunnelExit | undefined>;
 }
 
 function isChannel(value: unknown): value is ProductChannel {
@@ -116,16 +123,25 @@ export class HostSession {
           });
         }
         return;
-      case 'status':
+      case 'status': {
+        // A tunnel held through the list says where its session leaves now:
+        // after a move, never the exit it was connected to.
+        const tunnel = this.tunnel;
+        const pin = parsePinState(await tunnel?.pinState?.().catch(() => undefined));
+        const exit = pin
+          ? parseTunnelExit(await tunnel?.exitInUse?.().catch(() => undefined))
+          : this.exit;
         this.options.send({
           id: request.id,
           ok: true,
           type: 'status',
           state: this.state,
           ...(this.endpoints ? { endpoints: this.endpoints } : {}),
-          ...(this.exit ? { exit: this.exit } : {}),
+          ...(exit ? { exit } : {}),
+          ...(pin ? { pin } : {}),
         });
         return;
+      }
       case 'connect':
         await this.connect(request);
         return;

@@ -332,6 +332,16 @@ it (an older host, or the Node host on an addon built before the exit crossed
 the napi boundary), with no live tunnel, and once the host is gone. `status()`
 relays it as well.
 
+Every connect without an entry selector is held through the signed exit list:
+a named country or exit strictly, the exit an unnamed connect landed on as a
+preferring pin that runs through another exit while the list withdraws it and
+returns on its own. The status answer then carries `pin` (`on_pin`,
+`connecting`, `unavailable`, `outside`), and its `exit` is where the live
+session leaves, absent with no session: after a move to another location
+(`outside`) it names that location, while `exitLocation()` keeps the one the
+connect answer named. `pin` is additive like `exit`, and absent while the host
+stands aside behind the system tunnel.
+
 ## EdgeConnect (browser WebTransport tier)
 
 `connectEdgeTunnel` / `connectEdgeTunnelToExit` are a second, narrower tier: a

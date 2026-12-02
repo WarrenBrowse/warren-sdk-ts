@@ -164,6 +164,36 @@ class ScriptedNative implements NativeWarrenProxy {
   }
 }
 
+describe('ProxyTunnel pin surface', () => {
+  function over(native: Partial<NativeWarrenProxy>): ProxyTunnel {
+    return ProxyTunnel.create({
+      mnemonic: 'x',
+      apiBase: 'x',
+      serverPubkeyPin: 'x',
+      nativeFactory: () => Object.assign(new ScriptedNative(null), native),
+    });
+  }
+
+  it('relays where a held session stands and the place it leaves through', async () => {
+    const tunnel = over({
+      pinState: async () => 'outside',
+      exitInUse: async () => ({ country: 'DE', city: 'Frankfurt' }),
+    });
+    expect(await tunnel.pinState()).toBe('outside');
+    expect(await tunnel.exitInUse()).toEqual({ country: 'DE', city: 'Frankfurt' });
+  });
+
+  it('reads nothing from a fixed session, an unknown state or an addon that predates it', async () => {
+    const fixed = over({ pinState: async () => null, exitInUse: async () => null });
+    expect(await fixed.pinState()).toBeUndefined();
+    expect(await fixed.exitInUse()).toBeUndefined();
+    expect(await over({ pinState: async () => 'elsewhere' }).pinState()).toBeUndefined();
+    const older = over({});
+    expect(await older.pinState()).toBeUndefined();
+    expect(await older.exitInUse()).toBeUndefined();
+  });
+});
+
 describe('ProxyTunnel fatal-cause surface (A4)', () => {
   it('carries each distinct engine fatal kind instead of collapsing them', async () => {
     // The A4 bug is collapsing every fatal to one "tunnel" kind so a

@@ -1048,6 +1048,46 @@ describe('WarrenBrowserVpn exit location', () => {
     await vpn.connect({ mnemonic: 'm' });
     expect(await vpn.status()).toMatchObject({ state: 'connected', exit: BUCHAREST });
   });
+
+  it('relays where a held tunnel stands and the exit its session leaves through', async () => {
+    const FRANKFURT = { country: 'DE', city: 'Frankfurt' };
+    let pin: unknown = 'outside';
+    let via: unknown = undefined;
+    const { chrome } = fakeChrome((req, p) => {
+      if (req.type === 'connect') {
+        p.emit({
+          id: req.id,
+          ok: true,
+          type: 'connect',
+          endpoints: LISTENERS,
+          auth: AUTH,
+          exit: BUCHAREST,
+        });
+      } else if (req.type === 'status') {
+        p.emit({
+          id: req.id,
+          ok: true,
+          type: 'status',
+          state: 'connected',
+          pin,
+          via,
+          exit: FRANKFURT,
+        });
+      } else healthyHost(req, p);
+    });
+    const vpn = new WarrenBrowserVpn({ chrome });
+    await vpn.connect({ mnemonic: 'm' });
+
+    expect(await vpn.status()).toMatchObject({ pin: 'outside', exit: FRANKFURT });
+    expect(vpn.exitLocation(), 'the connect answer stays what it named').toEqual(BUCHAREST);
+
+    pin = 'elsewhere';
+    expect((await vpn.status()).pin, 'an unknown value reads as not said').toBeUndefined();
+
+    pin = 'outside';
+    via = 'system';
+    expect((await vpn.status()).pin, 'standing aside, the own pin carries nothing').toBeUndefined();
+  });
 });
 
 describe('WarrenBrowserVpn discovery and account', () => {

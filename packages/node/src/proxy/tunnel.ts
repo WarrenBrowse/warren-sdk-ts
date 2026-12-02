@@ -166,6 +166,24 @@ export interface ProxyTunnelExit {
 }
 
 /**
+ * Where a tunnel held through the signed exit list stands against the location
+ * its connect chose: `on_pin` (a session through it is up), `connecting` (no
+ * session yet, dialling within it), `unavailable` (the list withdraws it, no
+ * session) or `outside` (withdrawn, and a session through another location is
+ * up until it is back, which the engine returns to on its own).
+ */
+export type ProxyPinState = 'on_pin' | 'connecting' | 'unavailable' | 'outside';
+
+function asPinState(value: unknown): ProxyPinState | undefined {
+  return value === 'on_pin' ||
+    value === 'connecting' ||
+    value === 'unavailable' ||
+    value === 'outside'
+    ? value
+    : undefined;
+}
+
+/**
  * The endpoints as the addon hands them over: napi turns an absent optional
  * into `null`.
  */
@@ -321,6 +339,11 @@ export interface NativeWarrenProxy {
   deviceLimitReached?(): boolean;
   /** Erases the kept device identity. */
   forgetDevice?(): void;
+  /** Where a session held through the signed exit list stands; absent from
+   * an addon that predates it. */
+  pinState?(): Promise<string | null>;
+  /** Where such a session's live traffic leaves; absent from an older addon. */
+  exitInUse?(): Promise<ProxyTunnelExit | null>;
 }
 interface NativeBinding {
   bindingAbi(): number;
@@ -518,6 +541,36 @@ export class ProxyTunnel {
    */
   deviceRevoked(): boolean {
     return this.native.deviceRevoked?.() ?? false;
+  }
+
+  /**
+   * Where the session stands against the location its connect chose, when the
+   * engine holds it through the signed exit list (every self-healing connect
+   * without an entry selector or failover exits). `undefined` for a session
+   * whose exit is fixed at connect, while not connected, or from an addon
+   * that predates it.
+   */
+  async pinState(): Promise<ProxyPinState | undefined> {
+    try {
+      return asPinState(await this.native.pinState?.());
+    } catch (cause) {
+      throw mapNativeError(cause);
+    }
+  }
+
+  /**
+   * Where the live session of a session held through the signed exit list
+   * leaves: after a move, the location it moved to, never the one
+   * {@link ProxyTunnel.connect} named. `undefined` with no session up, for a
+   * session whose exit is fixed at connect, or from an older addon.
+   */
+  async exitInUse(): Promise<ProxyTunnelExit | undefined> {
+    try {
+      const exit = await this.native.exitInUse?.();
+      return exit ? { country: exit.country, city: exit.city } : undefined;
+    } catch (cause) {
+      throw mapNativeError(cause);
+    }
   }
 
   /**
