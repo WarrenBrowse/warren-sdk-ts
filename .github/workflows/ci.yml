@@ -215,3 +215,19 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+      # The napi addon is built only by the dispatched native-prebuilds
+      # workflow: lint and test its crate on every push, against the same
+      # engine checkout. Its lock is gitignored, so no --locked.
+      - name: warren-napi fmt, clippy, test
+        shell: bash
+        working-directory: sdk-ts/packages/node/native/warren-napi
+        run: |
+          set -euo pipefail
+          mkdir -p .cargo
+          printf '%s\n' '[patch."https://github.com/WarrenBrowse/warren-sdk-rs.git"]' \
+            'warren-sdk = { path = "../../../../../warren-sdk-rs/crates/warren-sdk" }' \
+            > .cargo/config.toml
+          export CARGO_TARGET_DIR="$HOME/warren-host-target-ci"
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --lib
