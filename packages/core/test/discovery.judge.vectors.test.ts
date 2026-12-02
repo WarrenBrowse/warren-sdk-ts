@@ -13,8 +13,9 @@ import {
 // (`warren-vectors/list_judge_v1.json`), replayed on the TypeScript port: the
 // verdict for every key of every case, and what each verdict lets a selection
 // do. The file's `list_version_cases` (ListVersion ordering) are not replayed:
-// no TypeScript consumer holds a list across reads by version, the
-// anti-rollback floor of the generation store is all it keeps.
+// no TypeScript consumer replaces a list it holds by version; each read is
+// judged on its own, behind a generation floor that refuses an older
+// generation (`acceptSignedRelayList` with a `generationStore`).
 
 interface ListEntry {
   key_hex: string;
@@ -30,6 +31,8 @@ interface JudgeCase {
   list_age_secs: number | null;
   list_expired: boolean;
   expect: { key_hex: string; candidacy: Candidacy }[];
+  /** `upper`: hand the list's keys to the port upper-case. */
+  spell_list_keys?: 'lower' | 'upper';
 }
 
 interface JudgeFile {
@@ -65,7 +68,7 @@ describe('list_judge_v1.json', () => {
       c.list.map(
         (entry) =>
           [
-            entry.key_hex,
+            c.spell_list_keys === 'upper' ? entry.key_hex.toUpperCase() : entry.key_hex,
             { active: entry.active, weight: entry.weight, stale: entry.stale },
           ] as const,
       ),
