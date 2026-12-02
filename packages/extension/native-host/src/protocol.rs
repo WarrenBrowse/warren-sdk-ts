@@ -211,13 +211,14 @@ struct IdOnly {
     id: Option<Value>,
 }
 
-/// Reads a connect's `pinPolicy`: strict when absent, `None` for a value
-/// this helper does not know.
-fn pin_policy(raw: Option<String>) -> Option<PinPolicy> {
-    match raw.as_deref() {
-        None | Some("strict") => Some(PinPolicy::Strict),
-        Some("prefer") => Some(PinPolicy::Prefer),
-        Some(_) => None,
+/// Reads a connect's `pinPolicy`: prefer only when the extension says so,
+/// strict otherwise, a value this helper does not know included (the policy
+/// that never moves traffic; refusing the connect would hold the user with no
+/// service, as the Node host does not).
+fn pin_policy(raw: Option<&str>) -> PinPolicy {
+    match raw {
+        Some("prefer") => PinPolicy::Prefer,
+        _ => PinPolicy::Strict,
     }
 }
 
@@ -257,23 +258,20 @@ pub fn decode_request(payload: &[u8]) -> Decoded {
             channel: raw.channel,
         },
         Some("status") => Request::Status,
-        Some("connect") => match (raw.mnemonic, raw.device, pin_policy(raw.pin_policy)) {
-            (None, _, _) => Request::Refused("connect carries no mnemonic"),
-            (Some(_), Some(device), _) if !device.is_complete() => {
+        Some("connect") => match (raw.mnemonic, raw.device) {
+            (None, _) => Request::Refused("connect carries no mnemonic"),
+            (Some(_), Some(device)) if !device.is_complete() => {
                 Request::Refused("malformed device")
             }
-            (Some(_), _, None) => Request::Refused("unknown pin policy"),
-            (Some(mnemonic), device, Some(pin_policy)) => {
-                Request::Connect(Box::new(ConnectRequest {
-                    mnemonic,
-                    selector: raw.selector,
-                    entry_selector: raw.entry_selector,
-                    http_proxy: raw.http_proxy,
-                    daita: raw.daita,
-                    device,
-                    pin_policy,
-                }))
-            }
+            (Some(mnemonic), device) => Request::Connect(Box::new(ConnectRequest {
+                mnemonic,
+                selector: raw.selector,
+                entry_selector: raw.entry_selector,
+                http_proxy: raw.http_proxy,
+                daita: raw.daita,
+                device,
+                pin_policy: pin_policy(raw.pin_policy.as_deref()),
+            })),
         },
         Some("disconnect") => Request::Disconnect,
         Some("exits") => Request::Exits,
@@ -520,10 +518,15 @@ mod tests {
             };
             assert_eq!(connect.pin_policy, policy, "{json}");
         }
-        assert!(matches!(
-            request(r#"{"id":2,"type":"connect","mnemonic":"a b c","pinPolicy":"loose"}"#).request,
-            Request::Refused(_)
-        ));
+        // A value a later extension may send reads as strict, the policy that
+        // never moves its traffic: refusing the connect would leave the user
+        // held with no service, since only a missing helper falls back.
+        let Request::Connect(connect) =
+            request(r#"{"id":2,"type":"connect","mnemonic":"a b c","pinPolicy":"loose"}"#).request
+        else {
+            panic!("an unknown pin policy still connects");
+        };
+        assert_eq!(connect.pin_policy, PinPolicy::Strict);
     }
 
     #[test]
