@@ -145,6 +145,9 @@ pub struct WarrenProxyOptions {
     /// More server keys the list and the directory may be signed by (a
     /// rotation), on top of the constructor's `serverPubkeyPin`.
     pub server_pubkey_pins: Option<Vec<String>>,
+    /// Trusts whatever root the directory's operational certificate names
+    /// when none is pinned: a test or a private deployment only.
+    pub allow_any_multihop_root: Option<bool>,
     /// Enables the DAITA uplink traffic-analysis defense on multihop tunnels.
     pub daita: Option<bool>,
     /// Pins DAITA to a named curated-pool machine; implies `daita`.
@@ -279,6 +282,17 @@ fn tunnel_exit(exit: &VerifiedExit) -> TunnelExit {
         country: exit.country.to_ascii_uppercase(),
         city: exit.city.clone(),
     }
+}
+
+/// The roots the directory's operational certificate must chain to: the ones
+/// named, else the product's, unless the caller allows any root (the SDK
+/// trusts the first root it meets when none is pinned).
+fn root_pins(single: Option<String>, more: Option<Vec<String>>, allow_any: bool) -> Vec<String> {
+    let named: Vec<String> = single.into_iter().chain(more.unwrap_or_default()).collect();
+    if named.is_empty() && !allow_any {
+        return vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()];
+    }
+    named
 }
 
 /// Names the place a pinned session leaves through as `exitInUse()` reports
@@ -649,10 +663,11 @@ impl WarrenProxy {
         if let Some(hosts) = options.alternative_hosts {
             builder = builder.api_alternative_hosts(hosts);
         }
-        if let Some(root) = options.multihop_root_pin_hex {
-            builder = builder.multihop_root_pubkey_pin(root);
-        }
-        for root in options.multihop_root_pins_hex.unwrap_or_default() {
+        for root in root_pins(
+            options.multihop_root_pin_hex,
+            options.multihop_root_pins_hex,
+            options.allow_any_multihop_root.unwrap_or(false),
+        ) {
             builder = builder.multihop_root_pubkey_pin(root);
         }
         for key in options.server_pubkey_pins.unwrap_or_default() {
@@ -1763,6 +1778,21 @@ mod tests {
         assert_eq!(
             dialed.endpoint, heavy_second.endpoint,
             "the heavier entry must win regardless of list position"
+        );
+    }
+
+    #[test]
+    fn a_proxy_naming_no_root_pins_the_product_root_unless_it_allows_any() {
+        // "Empty = root TOFU" in the SDK: an entry point that leaves the root
+        // unnamed must not leave it unpinned.
+        assert_eq!(
+            root_pins(None, None, false),
+            vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
+        );
+        assert!(root_pins(None, Some(Vec::new()), true).is_empty());
+        assert_eq!(
+            root_pins(Some("aa".repeat(32)), Some(vec!["bb".repeat(32)]), false),
+            vec!["aa".repeat(32), "bb".repeat(32)]
         );
     }
 

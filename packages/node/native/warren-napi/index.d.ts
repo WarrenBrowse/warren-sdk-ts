@@ -20,6 +20,9 @@ export interface WarrenProxyOptions {
   /** More server keys the list and directory may be signed by (a rotation),
    * on top of the constructor's `serverPubkeyPin`. */
   serverPubkeyPins?: string[];
+  /** Trusts whatever root the directory names when none is pinned (a test or
+   * a private deployment only); otherwise the product root is pinned. */
+  allowAnyMultihopRoot?: boolean;
   /** Enables the DAITA uplink traffic-analysis defense on multihop tunnels. */
   daita?: boolean;
   /** Pins DAITA to a named curated-pool machine; implies `daita`. */

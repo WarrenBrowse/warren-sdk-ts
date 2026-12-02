@@ -87,6 +87,7 @@ export interface NativeProxyOptions {
   multihopRootPinHex?: string;
   multihopRootPinsHex?: string[];
   serverPubkeyPins?: string[];
+  allowAnyMultihopRoot?: boolean;
   daita?: boolean;
   daitaMachine?: string;
   requestIpv6?: boolean;
@@ -401,6 +402,7 @@ function nativeProxyOptions(
   // root unless the caller names its own or explicitly trusts any.
   if (roots.length > 0) native.multihopRootPinsHex = roots;
   else if (!allowAnyMultihopRoot) native.multihopRootPinsHex = [...MULTIHOP_ROOT_PUBKEYS_HEX];
+  else native.allowAnyMultihopRoot = true;
   if (moreServerPins.length > 0) native.serverPubkeyPins = [...moreServerPins];
   if (device) {
     native.device = {

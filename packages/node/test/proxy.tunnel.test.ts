@@ -188,7 +188,9 @@ describe('ProxyTunnel trust anchors and pin policy', () => {
     expect(handed({ multihopRootPinHex: 'bb'.repeat(32) }).native?.multihopRootPinsHex).toEqual([
       'bb'.repeat(32),
     ]);
-    expect(handed({ allowAnyMultihopRoot: true }).native?.multihopRootPinsHex).toBeUndefined();
+    const any = handed({ allowAnyMultihopRoot: true }).native;
+    expect(any?.multihopRootPinsHex).toBeUndefined();
+    expect(any?.allowAnyMultihopRoot, 'the engine is told, or it pins the product root').toBe(true);
   });
 
   it('hands the whole server key set to the engine, for a rotation', () => {
