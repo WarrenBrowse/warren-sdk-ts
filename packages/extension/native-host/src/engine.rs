@@ -166,22 +166,21 @@ pub fn pin_of(query: &ExitQuery) -> Option<ExitPin> {
     })
 }
 
-/// How a connect holds its exit through the signed exit list: a query that
-/// names an exit or a country keeps it strictly (the egress the user chose
-/// never moves); a query that names neither holds the exit it landed on as a
-/// preferring pin, so a rollout that drains it moves the session to another
-/// exit and back, where one fixed circuit would redial a refusing exit for
-/// the whole drain. Always `Some` today; `None` is kept for a connect that
-/// must dial one fixed circuit.
+/// How a connect holds its exit through the signed exit list: as a
+/// preferring pin on the exit or the country the query names, else on the
+/// exit it landed on. The choice is a preference that yields to a withdrawal
+/// the operator signed (a drain, a dead exit the list marks), for as long as
+/// it lasts, and comes back once the list serves it again, after the SDK's
+/// hold; a failed dial alone never moves it. That is the product rule of
+/// every Warren app (incident 2026-12-01, section 5): a strict pin left the
+/// browser with no service for the whole drain of its country's only exit.
+/// No caller of the helper's protocol needs a strict pin: the extension never
+/// names an exact exit. Always `Some` today; `None` is kept for a connect
+/// that must dial one fixed circuit.
 #[must_use]
 pub fn dial_pin(query: &ExitQuery, landing: &VerifiedExit) -> Option<(ExitPin, PinPolicy)> {
-    Some(match pin_of(query) {
-        Some(pin) => (pin, PinPolicy::Strict),
-        None => (
-            ExitPin::ExitKey(landing.exit_ed25519_pubkey),
-            PinPolicy::Prefer,
-        ),
-    })
+    let pin = pin_of(query).unwrap_or(ExitPin::ExitKey(landing.exit_ed25519_pubkey));
+    Some((pin, PinPolicy::Prefer))
 }
 
 /// Whether `exit` satisfies every field `query` sets.
@@ -531,9 +530,9 @@ impl HostTunnel for EngineTunnel {
             // Fresh per session, handed back through the connect answer.
             credentials: None,
         };
-        // Every connect is held through the signed exit list (`dial_pin`): a
-        // named exit or country strictly, the exit an unnamed query landed on
-        // as a preferring pin. A circuit an entry selector composed has no
+        // Every connect is held through the signed exit list (`dial_pin`) as
+        // a preferring pin: the named exit or country, else the exit an
+        // unnamed query landed on. A circuit an entry selector composed has no
         // pinned form, and keeps its one exit.
         let pin = dial_pin(&query, &exit).filter(|_| composed_by_entry.is_none());
         let pinned = pin.is_some();
@@ -819,9 +818,33 @@ mod tests {
                     country: "nl".into(),
                     city: None
                 },
-                PinPolicy::Strict
+                PinPolicy::Prefer
             ))
         );
+    }
+
+    #[test]
+    fn a_named_country_or_exit_yields_to_a_withdrawal_the_list_signs() {
+        // 2026-12-01: a rollout drained the only exit of a chosen country and
+        // a strict client had no service for the whole drain. A choice the
+        // user made is a preference that yields to the operator's signed
+        // withdrawal, as in every other Warren app, and comes back with it.
+        let landing = exit(3, "NL", "Amsterdam", 3);
+        let named = [
+            ExitQuery {
+                country: Some("NL".into()),
+                city: Some("Amsterdam".into()),
+                ..ExitQuery::default()
+            },
+            ExitQuery {
+                exit_pubkey_hex: Some(hex::encode([3; 32])),
+                ..ExitQuery::default()
+            },
+        ];
+        for query in named {
+            let (_, policy) = dial_pin(&query, &landing).expect("every connect is pinned");
+            assert_eq!(policy, PinPolicy::Prefer, "{query:?}");
+        }
     }
 
     #[test]

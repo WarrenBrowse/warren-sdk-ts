@@ -1232,23 +1232,21 @@ fn pick_exit(
     matching.into_iter().next()
 }
 
-/// How a supervised connect holds its exit through the signed exit list: a
-/// query that names an exit or a country keeps it strictly (the egress the
-/// caller chose never moves); one that names neither holds the exit it landed
-/// on as a preferring pin, so a rollout that drains it moves the session to
-/// another exit and back, where one fixed circuit would redial a refusing
-/// exit for the whole drain.
+/// How a supervised connect holds its exit through the signed exit list: as
+/// a preferring pin on the exit or the country the query names, else on the
+/// exit it landed on. The choice yields to a withdrawal the operator signed
+/// for as long as it lasts and comes back after the SDK's hold, never on a
+/// failed dial alone: the product rule of every Warren app (incident
+/// 2026-12-01, section 5), where a strict pin left no service for the whole
+/// drain of a country's only exit.
 fn dial_pin(
     query: Option<&ExitQuery>,
     landing: &VerifiedExit,
 ) -> Option<(warren_sdk::ExitPin, warren_sdk::PinPolicy)> {
-    Some(match query.and_then(query_pin) {
-        Some(pin) => (pin, warren_sdk::PinPolicy::Strict),
-        None => (
-            warren_sdk::ExitPin::ExitKey(landing.exit_ed25519_pubkey),
-            warren_sdk::PinPolicy::Prefer,
-        ),
-    })
+    let pin = query
+        .and_then(query_pin)
+        .unwrap_or(warren_sdk::ExitPin::ExitKey(landing.exit_ed25519_pubkey));
+    Some((pin, warren_sdk::PinPolicy::Prefer))
 }
 
 /// The pin a query names: the exact exit, else its country (and city).
@@ -1431,9 +1429,24 @@ mod tests {
                     country: "nl".into(),
                     city: None
                 },
-                warren_sdk::PinPolicy::Strict
+                warren_sdk::PinPolicy::Prefer
             ))
         );
+    }
+
+    #[test]
+    fn a_named_country_or_exit_yields_to_a_withdrawal_the_list_signs() {
+        // 2026-12-01: a rollout drained the only exit of a chosen country and
+        // a strict client had no service for the whole drain.
+        let landing = exit(3, "NL", "Amsterdam");
+        let by_key = ExitQuery {
+            exit_pubkey_hex: Some(hex::encode(landing.exit_ed25519_pubkey)),
+            ..ExitQuery::default()
+        };
+        for query in [nl_query(), by_key] {
+            let (_, policy) = dial_pin(Some(&query), &landing).expect("every connect is pinned");
+            assert_eq!(policy, warren_sdk::PinPolicy::Prefer);
+        }
     }
 
     fn exit(tag: u8, country: &str, city: &str) -> VerifiedExit {

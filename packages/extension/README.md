@@ -332,10 +332,12 @@ it (an older host, or the Node host on an addon built before the exit crossed
 the napi boundary), with no live tunnel, and once the host is gone. `status()`
 relays it as well.
 
-Every connect without an entry selector is held through the signed exit list:
-a named country or exit strictly, the exit an unnamed connect landed on as a
-preferring pin that runs through another exit while the list withdraws it and
-returns on its own. The status answer then carries `pin` (`on_pin`,
+Every connect without an entry selector is held through the signed exit list
+as a preferring pin, on the country or exit it names, else on the exit it
+landed on: while the list withdraws that choice (a drain, a dead exit), the
+session runs through another exit, and it returns on its own once the list has
+served the choice again for the engine's hold. A failed dial alone never moves
+it. The status answer then carries `pin` (`on_pin`,
 `connecting`, `unavailable`, `outside`), and its `exit` is where the live
 session leaves, absent with no session: after a move to another location
 (`outside`) it names that location, while `exitLocation()` keeps the one the
