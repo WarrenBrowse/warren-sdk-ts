@@ -21,6 +21,15 @@ export {
   type AcceptDirectoryOptions,
 } from './stores.js';
 export {
+  ListJudge,
+  judgeRelayList,
+  STALE_MARK_MAX_AGE_SECS,
+  mayDial,
+  servesAReturn,
+  type Candidacy,
+  type NodeMarks,
+} from './judge.js';
+export {
   selectExit,
   selectExitWeighted,
   selectExitForAttempt,
