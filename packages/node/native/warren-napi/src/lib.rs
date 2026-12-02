@@ -921,13 +921,10 @@ impl WarrenProxy {
         let mut landing = None;
         let proxy = if failover.is_empty() {
             let mut exit = self.resolve_single_exit(options.selector.as_ref()).await?;
-            // A pinned exit or country is held through the signed exit list
-            // on the supervised datapath (strict, the SDK default), unless an
-            // entry selector composes the circuit, which has no pinned form.
-            let pin = options
-                .selector
-                .as_ref()
-                .and_then(query_pin)
+            // Every supervised connect is held through the signed exit list
+            // (`dial_pin`), unless an entry selector composes the circuit,
+            // which has no pinned form.
+            let pin = dial_pin(options.selector.as_ref(), &exit)
                 .filter(|_| supervised && options.entry_selector.is_none());
             // Named before an entry selector recomposes the circuit: what the
             // caller shows is where traffic leaves, never the hop it enters by.
@@ -953,7 +950,7 @@ impl WarrenProxy {
                     )
                 })?;
             }
-            if let Some(pin) = pin {
+            if let Some((pin, policy)) = pin {
                 if exit.dns_disabled && cfg.dns_server.is_none() {
                     return Err(map_sdk_error(SdkError::ExitDnsDisabled));
                 }
@@ -962,12 +959,7 @@ impl WarrenProxy {
                     .map_err(map_sdk_error)?;
                 ProxySession::Supervised(
                     Arc::clone(&self.client)
-                        .start_proxy_supervised_pinned(
-                            pin,
-                            warren_sdk::PinPolicy::Strict,
-                            &listeners,
-                            cfg.dns_server,
-                        )
+                        .start_proxy_supervised_pinned(pin, policy, &listeners, cfg.dns_server)
                         .await
                         .map_err(map_sdk_error)?,
                 )
@@ -1068,19 +1060,7 @@ impl WarrenProxy {
         let exits = self.fetch_cross_checked_exits().await?;
         let default = ExitQuery::default();
         let query = query.unwrap_or(&default);
-        let live = |e: &VerifiedExit| {
-            selector.relays().iter().any(|r| {
-                r.endpoint_id() == e.exit_ed25519_pubkey && r.is_active() && r.weight() > 0
-            })
-        };
-        let mut matching: Vec<VerifiedExit> = exits
-            .into_iter()
-            .filter(|e| query_matches(query, e))
-            .collect();
-        matching.sort_by_key(|e| (!live(e), std::cmp::Reverse(e.weight), e.exit_id));
-        matching
-            .into_iter()
-            .next()
+        pick_exit(exits, selector.relays(), query)
             .ok_or_else(|| err("discovery", "no cross-checked exit matched the selector"))
     }
 
@@ -1153,6 +1133,62 @@ fn query_matches(query: &ExitQuery, exit: &VerifiedExit) -> bool {
             .city
             .as_deref()
             .is_none_or(|c| exit.city.eq_ignore_ascii_case(c))
+}
+
+/// The exit a connect lands on: one `query` matches, ranked by the
+/// contract's judge of the signed exit list `relays` over the directory
+/// `exits` (just fetched, so young and unexpired): known to serve first, then
+/// unknown (the stall shape, where the list's marks say nothing), then
+/// withdrawn (drained, parked, marked stale beside a mostly fresh fleet, or
+/// dropped from the list), then the shared exit pick (highest weight, smallest
+/// id). A withdrawn exit is taken only when nothing that matches is better: a
+/// pinned connect then waits for it through the list.
+fn pick_exit(
+    exits: Vec<VerifiedExit>,
+    relays: &[warren_sdk::discovery::Relay],
+    query: &ExitQuery,
+) -> Option<VerifiedExit> {
+    let judge = warren_sdk::discovery::ListJudge::new(
+        exits.iter().map(|e| e.exit_ed25519_pubkey),
+        relays.iter().map(|r| (r.endpoint_id(), r.marks())),
+        0,
+        false,
+    );
+    let rank = |e: &VerifiedExit| {
+        let candidacy = judge.candidacy(&e.exit_ed25519_pubkey);
+        if candidacy.serves_a_return() {
+            0
+        } else if candidacy.may_dial() {
+            1
+        } else {
+            2
+        }
+    };
+    let mut matching: Vec<VerifiedExit> = exits
+        .into_iter()
+        .filter(|e| query_matches(query, e))
+        .collect();
+    matching.sort_by_key(|e| (rank(e), std::cmp::Reverse(e.weight), e.exit_id));
+    matching.into_iter().next()
+}
+
+/// How a supervised connect holds its exit through the signed exit list: a
+/// query that names an exit or a country keeps it strictly (the egress the
+/// caller chose never moves); one that names neither holds the exit it landed
+/// on as a preferring pin, so a rollout that drains it moves the session to
+/// another exit and back, where one fixed circuit would redial a refusing
+/// exit for the whole drain.
+fn dial_pin(
+    query: Option<&ExitQuery>,
+    landing: &VerifiedExit,
+) -> Option<(warren_sdk::ExitPin, warren_sdk::PinPolicy)> {
+    Some(match query.and_then(query_pin) {
+        Some(pin) => (pin, warren_sdk::PinPolicy::Strict),
+        None => (
+            warren_sdk::ExitPin::ExitKey(landing.exit_ed25519_pubkey),
+            warren_sdk::PinPolicy::Prefer,
+        ),
+    })
 }
 
 /// The pin a query names: the exact exit, else its country (and city).
@@ -1274,6 +1310,70 @@ mod tests {
             FatalCauseJs::from(FatalCause::ClockSkew),
             FatalCauseJs::ClockSkew
         ));
+    }
+
+    fn listed(tag: u8, active: bool) -> warren_sdk::discovery::Relay {
+        warren_sdk::discovery::Relay::new(
+            [tag; 32],
+            warren_sdk::discovery::ExitId::from_bytes([tag; 16]),
+            vec![format!("198.51.100.{tag}:443").parse().unwrap()],
+            warren_sdk::discovery::Location::new("zz", "City"),
+            100,
+            active,
+        )
+    }
+
+    fn nl_query() -> ExitQuery {
+        ExitQuery {
+            exit_pubkey_hex: None,
+            country: Some("nl".into()),
+            city: None,
+        }
+    }
+
+    #[test]
+    fn a_connect_lands_on_a_live_exit_over_one_the_list_marks_stale() {
+        let exits = vec![exit(1, "NL", "Amsterdam"), exit(2, "NL", "Amsterdam")];
+        let relays = vec![listed(1, true).with_stale(true), listed(2, true)];
+
+        assert_eq!(
+            pick_exit(exits, &relays, &nl_query()).map(|e| e.exit_id),
+            Some([2; 16])
+        );
+    }
+
+    #[test]
+    fn a_connect_lands_on_a_live_exit_over_one_a_rollout_drained() {
+        let exits = vec![exit(1, "NL", "Amsterdam"), exit(2, "NL", "Amsterdam")];
+        let relays = vec![listed(1, false), listed(2, true)];
+
+        assert_eq!(
+            pick_exit(exits, &relays, &nl_query()).map(|e| e.exit_id),
+            Some([2; 16])
+        );
+    }
+
+    #[test]
+    fn an_unpinned_connect_holds_its_exit_through_the_list_and_leaves_it_when_withdrawn() {
+        let landing = exit(3, "NL", "Amsterdam");
+
+        assert_eq!(
+            dial_pin(None, &landing),
+            Some((
+                warren_sdk::ExitPin::ExitKey(landing.exit_ed25519_pubkey),
+                warren_sdk::PinPolicy::Prefer
+            ))
+        );
+        assert_eq!(
+            dial_pin(Some(&nl_query()), &landing),
+            Some((
+                warren_sdk::ExitPin::Location {
+                    country: "nl".into(),
+                    city: None
+                },
+                warren_sdk::PinPolicy::Strict
+            ))
+        );
     }
 
     fn exit(tag: u8, country: &str, city: &str) -> VerifiedExit {

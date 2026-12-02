@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use warren_sdk::api::{ClientError, DeviceIdentity, DevicePlatform, HttpTransport};
 use warren_sdk::discovery::{
-    CircuitPolicy, PathQualityAdvisory, Relay, VerifiedEntry, VerifiedExit,
+    CircuitPolicy, ListJudge, PathQualityAdvisory, Relay, VerifiedEntry, VerifiedExit,
 };
 use warren_sdk::identity::WarrenIdentity;
 use warren_sdk::net::ProxyConfig;
@@ -114,25 +114,40 @@ fn map_state(state: ConnectionState) -> Option<HostState> {
     }
 }
 
-/// The exit a connect lands on: one `query` matches, live in the signed exit
-/// list `relays` (active, positive weight) before one a rollout withdrew,
-/// then by the shared exit pick (highest weight, smallest id). A withdrawn
-/// exit refuses every new session, so it is taken only when nothing that
-/// matches is live.
+/// The exit a connect lands on: one `query` matches, ranked by the
+/// contract's judge of the signed exit list `relays` over the directory
+/// `exits` (a list just fetched, so young and unexpired): known to serve
+/// first, then unknown (the stall shape, where the list's marks say nothing),
+/// then withdrawn (drained, parked, marked stale beside a mostly fresh fleet,
+/// or dropped from the list), then by the shared exit pick (highest weight,
+/// smallest id). A withdrawn exit refuses or cannot serve a session, so it is
+/// taken only when nothing that matches is better: a pinned connect then
+/// waits for it through the list.
 #[must_use]
 pub fn pick_live(
     exits: &[VerifiedExit],
     relays: &[Relay],
     query: &ExitQuery,
 ) -> Option<VerifiedExit> {
-    let live = |e: &VerifiedExit| {
-        relays
-            .iter()
-            .any(|r| r.endpoint_id() == e.exit_ed25519_pubkey && r.is_active() && r.weight() > 0)
+    let judge = ListJudge::new(
+        exits.iter().map(|e| e.exit_ed25519_pubkey),
+        relays.iter().map(|r| (r.endpoint_id(), r.marks())),
+        0,
+        false,
+    );
+    let rank = |e: &VerifiedExit| {
+        let candidacy = judge.candidacy(&e.exit_ed25519_pubkey);
+        if candidacy.serves_a_return() {
+            0
+        } else if candidacy.may_dial() {
+            1
+        } else {
+            2
+        }
     };
     let mut matching: Vec<&VerifiedExit> =
         exits.iter().filter(|e| exit_matches(e, query)).collect();
-    matching.sort_by_key(|e| (!live(e), std::cmp::Reverse(e.weight), e.exit_id));
+    matching.sort_by_key(|e| (rank(e), std::cmp::Reverse(e.weight), e.exit_id));
     matching.first().map(|e| (*e).clone())
 }
 
@@ -147,6 +162,24 @@ pub fn pin_of(query: &ExitQuery) -> Option<ExitPin> {
     query.country.as_ref().map(|country| ExitPin::Location {
         country: country.clone(),
         city: query.city.clone(),
+    })
+}
+
+/// How a connect holds its exit through the signed exit list: a query that
+/// names an exit or a country keeps it strictly (the egress the user chose
+/// never moves); a query that names neither holds the exit it landed on as a
+/// preferring pin, so a rollout that drains it moves the session to another
+/// exit and back, where one fixed circuit would redial a refusing exit for
+/// the whole drain. Always `Some` today; `None` is kept for a connect that
+/// must dial one fixed circuit.
+#[must_use]
+pub fn dial_pin(query: &ExitQuery, landing: &VerifiedExit) -> Option<(ExitPin, PinPolicy)> {
+    Some(match pin_of(query) {
+        Some(pin) => (pin, PinPolicy::Strict),
+        None => (
+            ExitPin::ExitKey(landing.exit_ed25519_pubkey),
+            PinPolicy::Prefer,
+        ),
     })
 }
 
@@ -472,13 +505,13 @@ impl HostTunnel for EngineTunnel {
             // Fresh per session, handed back through the connect answer.
             credentials: None,
         };
-        // A pinned exit or country is held through the signed exit list, so a
-        // rollout's withdrawal is waited out instead of redialled (strict, the
-        // SDK default: the egress the user chose never moves). A circuit an
-        // entry selector composed has no pinned form, and keeps its one exit.
-        let pin = pin_of(&query).filter(|_| composed_by_entry.is_none());
+        // Every connect is held through the signed exit list (`dial_pin`): a
+        // named exit or country strictly, the exit an unnamed query landed on
+        // as a preferring pin. A circuit an entry selector composed has no
+        // pinned form, and keeps its one exit.
+        let pin = dial_pin(&query, &exit).filter(|_| composed_by_entry.is_none());
         let handle = match pin {
-            Some(pin) => {
+            Some((pin, policy)) => {
                 if exits
                     .iter()
                     .filter(|e| exit_matches(e, &query))
@@ -492,7 +525,7 @@ impl HostTunnel for EngineTunnel {
                     .await
                     .map_err(|e| map_sdk_error(&e))?;
                 Arc::clone(&self.client)
-                    .start_proxy_supervised_pinned(pin, PinPolicy::Strict, &listeners, None)
+                    .start_proxy_supervised_pinned(pin, policy, &listeners, None)
                     .await
                     .map_err(|e| map_sdk_error(&e))?
             }
@@ -682,6 +715,50 @@ mod tests {
         assert_eq!(
             pick_live(&exits, &relays, &nl).map(|e| e.exit_id),
             Some([2; 16])
+        );
+    }
+
+    #[test]
+    fn a_connect_lands_on_a_live_exit_over_one_the_list_marks_stale() {
+        // The API keeps a node that stopped reporting listed and active for
+        // its stale window: only the stale mark says it cannot serve.
+        let exits = vec![exit(1, "NL", "Amsterdam", 1), exit(2, "NL", "Amsterdam", 2)];
+        let relays = vec![listed(1, true).with_stale(true), listed(2, true)];
+        let nl = ExitQuery {
+            country: Some("nl".into()),
+            ..ExitQuery::default()
+        };
+
+        assert_eq!(
+            pick_live(&exits, &relays, &nl).map(|e| e.exit_id),
+            Some([2; 16])
+        );
+    }
+
+    #[test]
+    fn an_unpinned_connect_holds_its_exit_through_the_list_and_leaves_it_when_withdrawn() {
+        // Dialled as one fixed circuit, an exit a rollout drains refuses
+        // every redial for the whole drain: held as a preferring pin, the
+        // list moves the session elsewhere and back.
+        let landing = exit(3, "NL", "Amsterdam", 3);
+
+        assert_eq!(
+            dial_pin(&ExitQuery::default(), &landing),
+            Some((ExitPin::ExitKey([3; 32]), PinPolicy::Prefer))
+        );
+        let nl = ExitQuery {
+            country: Some("nl".into()),
+            ..ExitQuery::default()
+        };
+        assert_eq!(
+            dial_pin(&nl, &landing),
+            Some((
+                ExitPin::Location {
+                    country: "nl".into(),
+                    city: None
+                },
+                PinPolicy::Strict
+            ))
         );
     }
 
