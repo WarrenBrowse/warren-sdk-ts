@@ -21,6 +21,8 @@ export interface HostTunnel {
     selector?: { exitPubkeyHex?: string; country?: string; city?: string };
     entrySelector?: { country?: string; city?: string };
     httpProxy?: boolean;
+    /** How the tunnel holds what it lands on through the signed exit list. */
+    pinPolicy?: 'prefer' | 'strict';
   }): Promise<ExtensionEndpoints & ExtensionProxyAuth & { exit?: ExtensionTunnelExit }>;
   shutdown(): Promise<void>;
   /** Where a tunnel held through the signed exit list stands against the
@@ -211,6 +213,9 @@ export class HostSession {
         ...(request.selector ? { selector: request.selector } : {}),
         ...(request.entrySelector ? { entrySelector: request.entrySelector } : {}),
         ...(request.httpProxy !== undefined ? { httpProxy: request.httpProxy } : {}),
+        // Prefer only for an extension that says it reads `pin`: an older one
+        // would show the country it chose while traffic left by another.
+        pinPolicy: request.pinPolicy === 'prefer' ? 'prefer' : 'strict',
       });
       const { socks5, http, username, password } = reported;
       if (!isCredential(username) || !isCredential(password)) {

@@ -1,7 +1,11 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SERVER_PUBKEYS_HEX, parseDeviceIdentity } from '@warrenbrowse/sdk-core';
+import {
+  MULTIHOP_ROOT_PUBKEYS_HEX,
+  SERVER_PUBKEYS_HEX,
+  parseDeviceIdentity,
+} from '@warrenbrowse/sdk-core';
 import type {
   NativeProxyEndpoints,
   NativeProxyOptions,
@@ -10,7 +14,7 @@ import type {
   ProxyMetrics,
 } from '@warrenbrowse/sdk-node';
 import { describe, expect, it } from 'vitest';
-import { hostTunnelFactory, resolveServerPin } from '../src/host/run.js';
+import { hostTunnelFactory, resolveServerPins } from '../src/host/run.js';
 import { HostSession } from '../src/host/session.js';
 import type { HostMessage } from '../src/protocol.js';
 
@@ -89,7 +93,27 @@ describe('the Node host tunnel factory', () => {
 
     await session.handle({ id: 1, type: 'connect', mnemonic: 'test mnemonic' });
 
-    expect(handed).toBeNull();
+    expect(handed).not.toHaveProperty('device');
+  });
+
+  it('pins the product directory root and every product server key when none is configured', async () => {
+    let handed: NativeProxyOptions | null = null;
+    let pin: string | undefined;
+    const session = new HostSession({
+      createTunnel: hostTunnelFactory({}, (options, serverPubkeyPin) => {
+        handed = options;
+        pin = serverPubkeyPin;
+        return new ReportingNative(LISTENER);
+      }),
+      send: () => undefined,
+    });
+
+    await session.handle({ id: 1, type: 'connect', mnemonic: 'test mnemonic' });
+
+    expect(handed).toMatchObject({ multihopRootPinsHex: [...MULTIHOP_ROOT_PUBKEYS_HEX] });
+    expect([pin, ...((handed as NativeProxyOptions | null)?.serverPubkeyPins ?? [])]).toEqual([
+      ...SERVER_PUBKEYS_HEX,
+    ]);
   });
 
   it('hands the exit the engine names to the connect and status answers', async () => {
@@ -108,14 +132,11 @@ describe('the Node host tunnel factory', () => {
 });
 
 describe('the Node host server pin', () => {
-  it('pins the product key when none is configured, without trusting the first signer', async () => {
-    // An unreachable API: a pin learnt from the network would fail here.
-    await expect(resolveServerPin({}, 'https://api.invalid')).resolves.toBe(SERVER_PUBKEYS_HEX[0]);
+  it('pins every product key when none is configured, without trusting the first signer', () => {
+    expect(resolveServerPins({})).toEqual([...SERVER_PUBKEYS_HEX]);
   });
 
-  it('keeps a configured pin', async () => {
-    await expect(
-      resolveServerPin({ serverPubkeyPin: 'ab'.repeat(32) }, 'https://api.invalid'),
-    ).resolves.toBe('ab'.repeat(32));
+  it('keeps a configured pin', () => {
+    expect(resolveServerPins({ serverPubkeyPin: 'ab'.repeat(32) })).toEqual(['ab'.repeat(32)]);
   });
 });

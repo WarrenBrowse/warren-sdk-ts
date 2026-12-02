@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MULTIHOP_ROOT_PUBKEYS_HEX } from '@warrenbrowse/sdk-core';
 import { describe, expect, it } from 'vitest';
 import {
   NATIVE_BINDING_ABI,
@@ -163,6 +164,57 @@ class ScriptedNative implements NativeWarrenProxy {
     throw new Error('unused');
   }
 }
+
+describe('ProxyTunnel trust anchors and pin policy', () => {
+  function handed(options: Partial<Parameters<typeof ProxyTunnel.create>[0]>) {
+    let native: NativeProxyOptions | null = null;
+    let pin: string | undefined;
+    ProxyTunnel.create({
+      mnemonic: 'x',
+      apiBase: 'x',
+      serverPubkeyPin: 'aa'.repeat(32),
+      ...options,
+      nativeFactory: (opts, serverPubkeyPin) => {
+        native = opts;
+        pin = serverPubkeyPin;
+        return new ScriptedNative(null);
+      },
+    });
+    return { native: native as NativeProxyOptions | null, pin };
+  }
+
+  it('pins the product directory root unless the caller names roots or allows any', () => {
+    expect(handed({}).native?.multihopRootPinsHex).toEqual([...MULTIHOP_ROOT_PUBKEYS_HEX]);
+    expect(handed({ multihopRootPinHex: 'bb'.repeat(32) }).native?.multihopRootPinsHex).toEqual([
+      'bb'.repeat(32),
+    ]);
+    expect(handed({ allowAnyMultihopRoot: true }).native?.multihopRootPinsHex).toBeUndefined();
+  });
+
+  it('hands the whole server key set to the engine, for a rotation', () => {
+    const { native, pin } = handed({ serverPubkeyPin: ['aa'.repeat(32), 'cc'.repeat(32)] });
+    expect(pin).toBe('aa'.repeat(32));
+    expect(native?.serverPubkeyPins).toEqual(['cc'.repeat(32)]);
+  });
+
+  it('asks the engine for the pin policy the caller names', async () => {
+    let asked: unknown;
+    const tunnel = ProxyTunnel.create({
+      mnemonic: 'x',
+      apiBase: 'x',
+      serverPubkeyPin: 'x',
+      nativeFactory: () =>
+        Object.assign(new ScriptedNative(null), {
+          connect: async (options: unknown) => {
+            asked = options;
+            return { socks5: '127.0.0.1:0', username: 'warren', password: 'x' };
+          },
+        }),
+    });
+    await tunnel.connect({ selector: { exitPubkeyHex: 'aa'.repeat(32) }, pinPolicy: 'strict' });
+    expect(asked).toMatchObject({ pinPolicy: 'strict' });
+  });
+});
 
 describe('ProxyTunnel pin surface', () => {
   function over(native: Partial<NativeWarrenProxy>): ProxyTunnel {
@@ -411,7 +463,7 @@ describe('ProxyTunnel device registration', () => {
   });
 
   it('registers nothing without the option', () => {
-    expect(handed({})).toBeNull();
+    expect(handed({})).not.toHaveProperty('device');
   });
 
   it('reads a revocation and the device cap from the engine, and forgets through it', () => {

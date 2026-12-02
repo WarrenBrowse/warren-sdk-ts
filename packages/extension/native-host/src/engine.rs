@@ -123,7 +123,9 @@ fn map_state(state: ConnectionState) -> Option<HostState> {
 /// or dropped from the list), then by the shared exit pick (highest weight,
 /// smallest id). A withdrawn exit refuses or cannot serve a session, so it is
 /// taken only when nothing that matches is better: a pinned connect then
-/// waits for it through the list.
+/// waits for it through the list. An exit that runs no DNS forwarder is never
+/// taken: the helper has no resolver of its own, so the pinned proxy would
+/// never dial it.
 #[must_use]
 pub fn pick_live(
     exits: &[VerifiedExit],
@@ -146,10 +148,59 @@ pub fn pick_live(
             2
         }
     };
-    let mut matching: Vec<&VerifiedExit> =
-        exits.iter().filter(|e| exit_matches(e, query)).collect();
+    let mut matching: Vec<&VerifiedExit> = exits
+        .iter()
+        .filter(|e| exit_matches(e, query) && !e.dns_disabled)
+        .collect();
     matching.sort_by_key(|e| (rank(e), std::cmp::Reverse(e.weight), e.exit_id));
     matching.first().map(|e| (*e).clone())
+}
+
+/// What a connect dials, decided from the signed documents before any
+/// session starts: the connect executes it as it stands.
+#[derive(Debug, Clone)]
+pub struct ConnectPlan {
+    /// The exit the connect lands on (before an entry selector composes a
+    /// circuit to it).
+    pub exit: VerifiedExit,
+    /// How the connect holds it through the signed exit list; `None` for a
+    /// circuit an entry selector composes, which has no pinned form and
+    /// keeps its one exit.
+    pub pin: Option<(ExitPin, PinPolicy)>,
+}
+
+/// Plans a connect over the cross-checked directory `exits` and the signed
+/// list `relays`: the exit [`pick_live`] lands on, held as [`dial_pin`]
+/// says with the `policy` the extension stated, unless `composed_by_entry`.
+///
+/// # Errors
+///
+/// `ExitDnsDisabled` when every exit the query matches runs no DNS
+/// forwarder, `Discovery` when none matches.
+pub fn plan_connect(
+    exits: &[VerifiedExit],
+    relays: &[Relay],
+    query: &ExitQuery,
+    policy: PinPolicy,
+    composed_by_entry: bool,
+) -> Result<ConnectPlan, HostError> {
+    let mut matching = exits.iter().filter(|e| exit_matches(e, query)).peekable();
+    if matching.peek().is_some() && matching.all(|e| e.dns_disabled) {
+        // The extension resolves through the tunnel: these exits cannot.
+        return Err(map_sdk_error(&SdkError::ExitDnsDisabled));
+    }
+    let exit = pick_live(exits, relays, query).ok_or_else(|| {
+        HostError::new(
+            ErrorCode::Discovery,
+            "no cross-checked exit matched the selector",
+        )
+    })?;
+    let pin = if composed_by_entry {
+        None
+    } else {
+        dial_pin(query, &exit, policy)
+    };
+    Ok(ConnectPlan { exit, pin })
 }
 
 /// The pin a query names: the exact exit, else its country (and city).
@@ -166,21 +217,25 @@ pub fn pin_of(query: &ExitQuery) -> Option<ExitPin> {
     })
 }
 
-/// How a connect holds its exit through the signed exit list: as a
-/// preferring pin on the exit or the country the query names, else on the
-/// exit it landed on. The choice is a preference that yields to a withdrawal
-/// the operator signed (a drain, a dead exit the list marks), for as long as
-/// it lasts, and comes back once the list serves it again, after the SDK's
-/// hold; a failed dial alone never moves it. That is the product rule of
-/// every Warren app (incident 2026-12-01, section 5): a strict pin left the
-/// browser with no service for the whole drain of its country's only exit.
-/// No caller of the helper's protocol needs a strict pin: the extension never
-/// names an exact exit. Always `Some` today; `None` is kept for a connect
-/// that must dial one fixed circuit.
+/// How a connect holds its exit through the signed exit list: on the exit or
+/// the country the query names, else on the exit it landed on, with the
+/// extension's `policy`. Under `Prefer` the choice yields to a withdrawal the
+/// operator signed (a drain, a dead exit the list marks) for as long as it
+/// lasts and comes back after the SDK's hold, never on a failed dial alone:
+/// the product rule of every Warren app (incident 2026-12-01, section 5),
+/// where a strict pin left no service for the whole drain of a country's only
+/// exit. `Strict` is what an extension that predates `pin` gets, since it
+/// would show the country it chose while traffic left by another. Always
+/// `Some` today; `None` is kept for a connect that must dial one fixed
+/// circuit.
 #[must_use]
-pub fn dial_pin(query: &ExitQuery, landing: &VerifiedExit) -> Option<(ExitPin, PinPolicy)> {
+pub fn dial_pin(
+    query: &ExitQuery,
+    landing: &VerifiedExit,
+    policy: PinPolicy,
+) -> Option<(ExitPin, PinPolicy)> {
     let pin = pin_of(query).unwrap_or(ExitPin::ExitKey(landing.exit_ed25519_pubkey));
-    Some((pin, PinPolicy::Prefer))
+    Some((pin, policy))
 }
 
 /// Whether `exit` satisfies every field `query` sets.
@@ -493,16 +548,18 @@ impl HostTunnel for EngineTunnel {
     async fn connect(&mut self, options: ConnectOptions) -> Result<Listeners, HostError> {
         let query = options.selector.unwrap_or_default();
         let (exits, relays) = self.cross_checked_exits().await?;
-        let mut exit = pick_live(&exits, &relays, &query).ok_or_else(|| {
-            HostError::new(
-                ErrorCode::Discovery,
-                "no cross-checked exit matched the selector",
-            )
-        })?;
+        let composed_by_entry = options.entry_selector.is_some();
+        let plan = plan_connect(
+            &exits,
+            &relays,
+            &query,
+            options.pin_policy,
+            composed_by_entry,
+        )?;
+        let mut exit = plan.exit;
         // Named before an entry selector recomposes the circuit: what the
         // extension shows is where traffic leaves, never the hop it enters by.
         let landing = tunnel_exit(&exit);
-        let composed_by_entry = options.entry_selector.as_ref().map(|_| ());
         if let Some(entry_query) = options.entry_selector {
             let (entries, policy) = self.cross_checked_entries().await?;
             let advisory = self.client.fetch_path_quality().await;
@@ -530,23 +587,9 @@ impl HostTunnel for EngineTunnel {
             // Fresh per session, handed back through the connect answer.
             credentials: None,
         };
-        // Every connect is held through the signed exit list (`dial_pin`) as
-        // a preferring pin: the named exit or country, else the exit an
-        // unnamed query landed on. A circuit an entry selector composed has no
-        // pinned form, and keeps its one exit.
-        let pin = dial_pin(&query, &exit).filter(|_| composed_by_entry.is_none());
-        let pinned = pin.is_some();
-        let handle = match pin {
+        let pinned = plan.pin.is_some();
+        let handle = match plan.pin {
             Some((pin, policy)) => {
-                if exits
-                    .iter()
-                    .filter(|e| exit_matches(e, &query))
-                    .all(|e| e.dns_disabled)
-                {
-                    // The extension resolves through the tunnel: the pinned
-                    // proxy would leave these exits out and wait for ever.
-                    return Err(map_sdk_error(&SdkError::ExitDnsDisabled));
-                }
                 let listeners = ProxyListeners::bind(&config)
                     .await
                     .map_err(|e| map_sdk_error(&e))?;
@@ -796,55 +839,87 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_unpinned_connect_holds_its_exit_through_the_list_and_leaves_it_when_withdrawn() {
-        // Dialled as one fixed circuit, an exit a rollout drains refuses
-        // every redial for the whole drain: held as a preferring pin, the
-        // list moves the session elsewhere and back.
-        let landing = exit(3, "NL", "Amsterdam", 3);
-
-        assert_eq!(
-            dial_pin(&ExitQuery::default(), &landing),
-            Some((ExitPin::ExitKey([3; 32]), PinPolicy::Prefer))
-        );
-        let nl = ExitQuery {
+    fn nl() -> ExitQuery {
+        ExitQuery {
             country: Some("nl".into()),
             ..ExitQuery::default()
-        };
-        assert_eq!(
-            dial_pin(&nl, &landing),
-            Some((
-                ExitPin::Location {
-                    country: "nl".into(),
-                    city: None
-                },
-                PinPolicy::Prefer
-            ))
-        );
+        }
     }
 
     #[test]
-    fn a_named_country_or_exit_yields_to_a_withdrawal_the_list_signs() {
+    fn a_connect_holds_what_it_landed_on_or_named_with_the_policy_the_extension_states() {
         // 2026-12-01: a rollout drained the only exit of a chosen country and
-        // a strict client had no service for the whole drain. A choice the
-        // user made is a preference that yields to the operator's signed
-        // withdrawal, as in every other Warren app, and comes back with it.
-        let landing = exit(3, "NL", "Amsterdam", 3);
-        let named = [
-            ExitQuery {
-                country: Some("NL".into()),
-                city: Some("Amsterdam".into()),
-                ..ExitQuery::default()
-            },
-            ExitQuery {
-                exit_pubkey_hex: Some(hex::encode([3; 32])),
-                ..ExitQuery::default()
-            },
-        ];
-        for query in named {
-            let (_, policy) = dial_pin(&query, &landing).expect("every connect is pinned");
-            assert_eq!(policy, PinPolicy::Prefer, "{query:?}");
+        // a strict client had no service for the whole drain. An extension
+        // that reads `pin` asks for a preferring pin, which yields to the
+        // signed list's withdrawal and comes back with it; one that predates
+        // `pin` would show the country it chose while traffic left elsewhere,
+        // so it gets the strict pin it always had.
+        let exits = vec![exit(3, "NL", "Amsterdam", 3)];
+        let relays = vec![listed(3, true)];
+        let by_key = ExitQuery {
+            exit_pubkey_hex: Some(hex::encode([3; 32])),
+            ..ExitQuery::default()
+        };
+        for policy in [PinPolicy::Prefer, PinPolicy::Strict] {
+            let unnamed = plan_connect(&exits, &relays, &ExitQuery::default(), policy, false)
+                .expect("an exit");
+            assert_eq!(unnamed.pin, Some((ExitPin::ExitKey([3; 32]), policy)));
+            let named = plan_connect(&exits, &relays, &nl(), policy, false).expect("an exit");
+            assert_eq!(
+                named.pin,
+                Some((
+                    ExitPin::Location {
+                        country: "nl".into(),
+                        city: None
+                    },
+                    policy
+                ))
+            );
+            let exact = plan_connect(&exits, &relays, &by_key, policy, false).expect("an exit");
+            assert_eq!(exact.pin, Some((ExitPin::ExitKey([3; 32]), policy)));
         }
+    }
+
+    #[test]
+    fn a_circuit_an_entry_selector_composes_keeps_its_one_exit() {
+        let exits = vec![exit(3, "NL", "Amsterdam", 3)];
+        let relays = vec![listed(3, true)];
+        let plan = plan_connect(&exits, &relays, &nl(), PinPolicy::Prefer, true).expect("an exit");
+        assert_eq!(plan.pin, None);
+        assert_eq!(plan.exit.exit_id, [3; 16]);
+    }
+
+    #[test]
+    fn a_connect_never_lands_on_an_exit_the_pinned_proxy_will_not_dial() {
+        // The helper has no resolver of its own: the pinned proxy leaves out
+        // an exit that runs no DNS forwarder, so a connect held to one would
+        // stay outside it for good.
+        let mut heavy = exit(1, "NL", "Amsterdam", 1);
+        heavy.weight = 500;
+        heavy.dns_disabled = true;
+        let exits = vec![heavy, exit(2, "DE", "Frankfurt", 2)];
+        let relays = vec![listed(1, true), listed(2, true)];
+        let plan = plan_connect(
+            &exits,
+            &relays,
+            &ExitQuery::default(),
+            PinPolicy::Prefer,
+            false,
+        )
+        .expect("an exit");
+        assert_eq!(plan.exit.exit_id, [2; 16]);
+        assert_eq!(
+            plan.pin,
+            Some((ExitPin::ExitKey([2; 32]), PinPolicy::Prefer))
+        );
+
+        let refused = plan_connect(&exits, &relays, &nl(), PinPolicy::Prefer, false)
+            .expect_err("every NL exit is DNS-less");
+        assert_eq!(
+            refused.code,
+            map_sdk_error(&SdkError::ExitDnsDisabled).code,
+            "a named country whose every exit runs no DNS forwarder"
+        );
     }
 
     #[test]
@@ -1125,18 +1200,38 @@ mod product_pin_tests {
             .collect()
     }
 
+    fn owned(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
     #[test]
-    fn the_typescript_core_pins_the_contracts_signing_key_and_directory_root() {
-        // The extension's background verifies the list and the directory in
-        // TypeScript with these sets; this helper pins the contract's keys.
-        // One source of truth: a key changed on one side must fail here.
-        assert_eq!(
-            ts_key_set("SERVER_PUBKEYS_HEX"),
-            vec![product::SERVER_PUBKEY_HEX.to_owned()]
-        );
-        assert_eq!(
-            ts_key_set("MULTIHOP_ROOT_PUBKEYS_HEX"),
-            vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
-        );
+    fn the_typescript_core_pins_the_contracts_keys_for_every_channel_it_ships() {
+        // The extension verifies the list and the directory in TypeScript
+        // with one set for both of its channels, prod and beta. Each must be
+        // the contract's per-environment table where that environment is
+        // provisioned; where it is not (prod today, which must refuse rather
+        // than borrow), the set is the legacy constant the helper and the
+        // desktop pin. Provisioning a prod key in the contract then fails
+        // here until the TypeScript set follows it.
+        let server = ts_key_set("SERVER_PUBKEYS_HEX");
+        let roots = ts_key_set("MULTIHOP_ROOT_PUBKEYS_HEX");
+        for env in [product::Environment::Prod, product::Environment::Beta] {
+            match env.server_pubkeys_hex() {
+                Ok(keys) => assert_eq!(server, owned(keys), "{env:?} server keys"),
+                Err(_) => assert_eq!(
+                    server,
+                    vec![product::SERVER_PUBKEY_HEX.to_owned()],
+                    "{env:?} unprovisioned: the legacy server key"
+                ),
+            }
+            match env.multihop_root_pubkeys_hex() {
+                Ok(keys) => assert_eq!(roots, owned(keys), "{env:?} roots"),
+                Err(_) => assert_eq!(
+                    roots,
+                    vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()],
+                    "{env:?} unprovisioned: the legacy root"
+                ),
+            }
+        }
     }
 }

@@ -1248,6 +1248,17 @@ describe('WarrenBrowserVpn native datapath', () => {
 });
 
 describe('WarrenBrowserVpn DAITA', () => {
+  it('says on every connect that it reads pin, so the host may hold a choice as a preference', async () => {
+    let seen: unknown;
+    const { chrome } = fakeChrome((req, p) => {
+      if (req.type === 'connect') seen = req.pinPolicy;
+      healthyHost(req, p);
+    });
+    const vpn = new WarrenBrowserVpn({ chrome });
+    await vpn.connect({ mnemonic: 'm', selector: { country: 'NL' } });
+    expect(seen).toBe('prefer');
+  });
+
   it('carries the daita flag on the connect request', async () => {
     let seen: boolean | undefined;
     const { chrome } = fakeChrome((req, p) => {

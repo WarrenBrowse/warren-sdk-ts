@@ -59,14 +59,13 @@ export function hostApiBase(config: NativeHostConfig, channel: ProductChannel | 
 }
 
 /**
- * Resolves the discovery pin: the configured one, or the product key the
- * other clients pin ({@link SERVER_PUBKEYS_HEX}). Never the signer of whatever
- * list the API serves: that would let whoever answers for the API name its
- * own key.
+ * Resolves the discovery pins: the configured key, or every product key the
+ * other clients pin ({@link SERVER_PUBKEYS_HEX}, a set during a rotation).
+ * Never the signer of whatever list the API serves: that would let whoever
+ * answers for the API name its own key.
  */
-export async function resolveServerPin(config: NativeHostConfig, apiBase: string): Promise<string> {
-  void apiBase;
-  return config.serverPubkeyPin ?? (SERVER_PUBKEYS_HEX[0] as string);
+export function resolveServerPins(config: NativeHostConfig): readonly string[] {
+  return config.serverPubkeyPin ? [config.serverPubkeyPin] : SERVER_PUBKEYS_HEX;
 }
 
 /**
@@ -99,11 +98,12 @@ export function hostTunnelFactory(
 ): HostTunnelFactory {
   return async (mnemonic, onState, init) => {
     const apiBase = hostApiBase(config, init?.channel);
-    const serverPubkeyPin = await resolveServerPin(config, apiBase);
+    // The directory's root is the product's unless configured: ProxyTunnel
+    // pins it by default.
     return ProxyTunnel.create({
       mnemonic,
       apiBase,
-      serverPubkeyPin,
+      serverPubkeyPin: resolveServerPins(config),
       ...(init?.daita !== undefined ? { daita: init.daita } : {}),
       ...(config.multihopRootPinHex ? { multihopRootPinHex: config.multihopRootPinHex } : {}),
       ...(config.stateDir ? { stateDir: config.stateDir } : {}),
@@ -155,10 +155,7 @@ export function runNativeHost(config: NativeHostConfig): Promise<void> {
   const session = new HostSession({
     listExits: async (channel) => {
       const client = new WarrenApiClient({ baseUrl: hostApiBase(config, channel) });
-      const verified = verifySignedRelayList(
-        await client.exits(),
-        config.serverPubkeyPin ? [config.serverPubkeyPin] : SERVER_PUBKEYS_HEX,
-      );
+      const verified = verifySignedRelayList(await client.exits(), resolveServerPins(config));
       return verified.relays.map((relay) => ({
         country: relay.country,
         city: relay.city,

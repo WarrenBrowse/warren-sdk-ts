@@ -173,6 +173,14 @@ export type HostRequest =
       daita?: boolean;
       /** The device the tunnel registers as; omit to register none. */
       device?: ExtensionDevice;
+      /**
+       * `prefer`: the host may hold the chosen location (or the exit it lands
+       * on) as a preference that yields to the signed list's withdrawal and
+       * comes back, and the extension reads the status answer's `pin` and
+       * `exit` to show where traffic leaves. Absent, or `strict`, the host
+       * keeps the strict pin an extension that predates `pin` relies on.
+       */
+      pinPolicy?: 'prefer' | 'strict';
     }
   | { id: number; type: 'disconnect' }
   | { id: number; type: 'exits' }

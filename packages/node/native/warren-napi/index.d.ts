@@ -15,6 +15,11 @@ export interface WarrenProxyOptions {
   alternativeHosts?: string[];
   /** Offline multihop-directory ROOT Ed25519 pubkey pin (64-hex). */
   multihopRootPinHex?: string;
+  /** More roots the operational certificate may chain to (a rotation). */
+  multihopRootPinsHex?: string[];
+  /** More server keys the list and directory may be signed by (a rotation),
+   * on top of the constructor's `serverPubkeyPin`. */
+  serverPubkeyPins?: string[];
   /** Enables the DAITA uplink traffic-analysis defense on multihop tunnels. */
   daita?: boolean;
   /** Pins DAITA to a named curated-pool machine; implies `daita`. */
@@ -89,6 +94,13 @@ export interface ConnectOptions {
    * in the background instead of awaiting the grant).
    */
   supervised?: boolean;
+  /**
+   * How a self-healing connect holds the exit or country it names (else the
+   * exit it lands on) through the signed exit list: `"prefer"`, the default,
+   * yields to a withdrawal the operator signed and comes back after the
+   * engine's hold; `"strict"` never leaves it.
+   */
+  pinPolicy?: 'prefer' | 'strict';
 }
 
 /**

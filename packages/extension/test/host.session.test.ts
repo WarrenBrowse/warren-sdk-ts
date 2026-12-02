@@ -284,6 +284,24 @@ describe('HostSession', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('holds a choice strictly unless the extension says it reads pin', async () => {
+    for (const [asked, held] of [
+      [undefined, 'strict'],
+      ['strict', 'strict'],
+      ['prefer', 'prefer'],
+    ] as const) {
+      const { session, tunnel } = makeSession();
+      await session.handle({
+        id: 20,
+        type: 'connect',
+        mnemonic: M,
+        selector: { country: 'NL' },
+        ...(asked ? { pinPolicy: asked } : {}),
+      });
+      expect(tunnel.seenConnect, String(asked)).toMatchObject({ pinPolicy: held });
+    }
+  });
+
   it('forwards the entry selector to the tunnel connect', async () => {
     const { session, tunnel } = makeSession();
     await session.handle({

@@ -379,6 +379,9 @@ export class WarrenBrowserVpn {
         ...(httpProxy !== undefined ? { httpProxy } : {}),
         ...(options.daita !== undefined ? { daita: options.daita } : {}),
         ...(options.device ? { device: options.device } : {}),
+        // This client reads `pin` and the status `exit`: the host may let a
+        // chosen location yield to a withdrawal the operator signed.
+        pinPolicy: 'prefer',
       });
       if (res.type !== 'connect') {
         throw new WarrenExtensionError('protocol', 'unexpected host response to connect');

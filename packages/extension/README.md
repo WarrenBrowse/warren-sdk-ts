@@ -332,12 +332,15 @@ it (an older host, or the Node host on an addon built before the exit crossed
 the napi boundary), with no live tunnel, and once the host is gone. `status()`
 relays it as well.
 
-Every connect without an entry selector is held through the signed exit list
-as a preferring pin, on the country or exit it names, else on the exit it
-landed on: while the list withdraws that choice (a drain, a dead exit), the
-session runs through another exit, and it returns on its own once the list has
-served the choice again for the engine's hold. A failed dial alone never moves
-it. The status answer then carries `pin` (`on_pin`,
+Every connect without an entry selector is held through the signed exit list,
+on the country or exit it names, else on the exit it landed on. A connect that
+carries `pinPolicy: "prefer"` (what `WarrenBrowserVpn` sends: it reads `pin`)
+is held as a preference: while the list withdraws that choice (a drain, a dead
+exit), the session runs through another exit, and it returns on its own once
+the list has served the choice again for the engine's hold. A failed dial
+alone never moves it. A connect without it, from an extension that predates
+`pin`, keeps the strict pin it always had, since that extension would show the
+country it chose while traffic left by another. The status answer then carries `pin` (`on_pin`,
 `connecting`, `unavailable`, `outside`), and its `exit` is where the live
 session leaves, absent with no session: after a move to another location
 (`outside`) it names that location, while `exitLocation()` keeps the one the

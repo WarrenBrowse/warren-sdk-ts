@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RegistrablePlatform } from '@warrenbrowse/sdk-core';
+import { MULTIHOP_ROOT_PUBKEYS_HEX, type RegistrablePlatform } from '@warrenbrowse/sdk-core';
 import { defaultDeviceIdentityPath, nodeDevicePlatform } from '../device-store.js';
 
 /** Tunnel lifecycle states reported by {@link ProxyTunnelOptions.onState}. */
@@ -20,12 +20,19 @@ export interface ProxyTunnelOptions {
   mnemonic: string;
   /** API base URL, e.g. `https://api.warrenbrowse.com`. */
   apiBase: string;
-  /** Pinned discovery server public key (64-char hex). */
-  serverPubkeyPin: string;
+  /** Pinned discovery server public key (64-char hex), or the set of them
+   * during a rotation: a list or directory signed by any of them verifies. */
+  serverPubkeyPin: string | readonly string[];
   /** Anti-censorship fallback hostnames tried when the primary host is unreachable. */
   alternativeHosts?: string[];
   /** Offline multihop-directory ROOT Ed25519 pubkey pin (64-char hex). */
   multihopRootPinHex?: string;
+  /** More roots the operational certificate may chain to (a rotation). With
+   * no root named, the product's ({@link MULTIHOP_ROOT_PUBKEYS_HEX}). */
+  multihopRootPinsHex?: readonly string[];
+  /** Trusts whatever root the directory's operational certificate names
+   * when none is pinned: a test or a private deployment only. */
+  allowAnyMultihopRoot?: boolean;
   /** Enables the DAITA uplink traffic-analysis defense on multihop tunnels. */
   daita?: boolean;
   /** Pins DAITA to a named curated-pool machine; implies `daita`. */
@@ -53,7 +60,10 @@ export interface ProxyTunnelOptions {
    * in tests, or to embed a custom binding. Omit for normal use (the real
    * napi addon is loaded).
    */
-  nativeFactory?: (options: NativeProxyOptions | null) => NativeWarrenProxy;
+  nativeFactory?: (
+    options: NativeProxyOptions | null,
+    serverPubkeyPin: string,
+  ) => NativeWarrenProxy;
 }
 
 /** How a {@link ProxyTunnel} registers its install as a device of the account. */
@@ -75,6 +85,8 @@ export interface ProxyDeviceOptions {
 export interface NativeProxyOptions {
   alternativeHosts?: string[];
   multihopRootPinHex?: string;
+  multihopRootPinsHex?: string[];
+  serverPubkeyPins?: string[];
   daita?: boolean;
   daitaMachine?: string;
   requestIpv6?: boolean;
@@ -130,6 +142,14 @@ export interface ProxyConnectOptions {
    * grant-awaiting {@link ProxyTunnel.forwardPort}.
    */
   supervised?: boolean;
+  /**
+   * How a self-healing connect holds the exit or country it names (else the
+   * exit it lands on) through the signed exit list. `prefer`, the default,
+   * yields to a withdrawal the operator signed and comes back after the
+   * engine's hold ({@link ProxyTunnel.pinState}, {@link ProxyTunnel.exitInUse}
+   * say where it is); `strict` never leaves it, for a stable egress address.
+   */
+  pinPolicy?: 'prefer' | 'strict';
 }
 
 /**
@@ -361,9 +381,27 @@ function nativeProxyOptions(
     ProxyTunnelOptions,
     'mnemonic' | 'apiBase' | 'serverPubkeyPin' | 'onState' | 'nativeFactory'
   >,
+  moreServerPins: readonly string[],
 ): NativeProxyOptions | null {
-  const { device, ...knobs } = options;
+  const {
+    device,
+    multihopRootPinHex,
+    multihopRootPinsHex,
+    allowAnyMultihopRoot,
+    alternativeHosts,
+    ...knobs
+  } = options;
   const native: NativeProxyOptions = { ...knobs };
+  if (alternativeHosts) native.alternativeHosts = [...alternativeHosts];
+  const roots = [
+    ...(multihopRootPinHex ? [multihopRootPinHex] : []),
+    ...(multihopRootPinsHex ?? []),
+  ];
+  // The directory's operational certificate chains to the product's offline
+  // root unless the caller names its own or explicitly trusts any.
+  if (roots.length > 0) native.multihopRootPinsHex = roots;
+  else if (!allowAnyMultihopRoot) native.multihopRootPinsHex = [...MULTIHOP_ROOT_PUBKEYS_HEX];
+  if (moreServerPins.length > 0) native.serverPubkeyPins = [...moreServerPins];
   if (device) {
     native.device = {
       identityPath:
@@ -505,11 +543,16 @@ export class ProxyTunnel {
   /** Builds a tunnel client. Throws {@link WarrenProxyError} if the native addon is unavailable. */
   static create(options: ProxyTunnelOptions): ProxyTunnel {
     const { mnemonic, apiBase, serverPubkeyPin, onState, nativeFactory, ...knobs } = options;
-    const nativeOptions = nativeProxyOptions(knobs);
+    const [firstPin, ...morePins] =
+      typeof serverPubkeyPin === 'string' ? [serverPubkeyPin] : [...serverPubkeyPin];
+    if (firstPin === undefined) {
+      throw new WarrenProxyError('config', 'no server pubkey pin');
+    }
+    const nativeOptions = nativeProxyOptions(knobs, morePins);
     let native: NativeWarrenProxy;
     if (nativeFactory) {
       try {
-        native = nativeFactory(nativeOptions);
+        native = nativeFactory(nativeOptions, firstPin);
       } catch (cause) {
         throw mapNativeError(cause);
       }
@@ -519,7 +562,7 @@ export class ProxyTunnel {
       // re-wrapped to a generic `tunnel` code.
       const { WarrenProxy } = loadNative();
       try {
-        native = new WarrenProxy(mnemonic, apiBase, serverPubkeyPin, nativeOptions);
+        native = new WarrenProxy(mnemonic, apiBase, firstPin, nativeOptions);
       } catch (cause) {
         throw mapNativeError(cause);
       }

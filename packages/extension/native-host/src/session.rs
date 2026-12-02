@@ -6,6 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
+use warren_sdk::PinPolicy;
 use warren_sdk::product::Channel;
 use zeroize::Zeroizing;
 
@@ -124,6 +125,8 @@ pub struct ConnectOptions {
     pub entry_selector: Option<EntryQuery>,
     /// Also open the HTTP listener.
     pub http_proxy: Option<bool>,
+    /// How the tunnel holds what it lands on through the signed exit list.
+    pub pin_policy: PinPolicy,
 }
 
 /// What a connected tunnel hands back: its listeners and the credentials
@@ -355,6 +358,7 @@ impl<B: HostBackend> HostSession<B> {
             http_proxy,
             daita,
             device,
+            pin_policy,
         } = request;
         let init = TunnelInit {
             daita,
@@ -365,6 +369,7 @@ impl<B: HostBackend> HostSession<B> {
             selector,
             entry_selector,
             http_proxy,
+            pin_policy,
         };
 
         let outcome = match self
@@ -984,6 +989,19 @@ mod tests {
             h.last(),
             json!({ "id": 9, "ok": false, "code": "protocol", "message": "unknown request type" })
         );
+    }
+
+    #[tokio::test]
+    async fn forwards_the_pin_policy_the_extension_states_to_the_tunnel_connect() {
+        let h = Harness::new(Fake::default());
+        h.send(json!({ "id": 20, "type": "connect", "mnemonic": M, "pinPolicy": "prefer" }))
+            .await;
+        h.send(json!({ "id": 21, "type": "disconnect" })).await;
+        h.send(json!({ "id": 22, "type": "connect", "mnemonic": M }))
+            .await;
+        let seen = lock(&h.seen.connects).clone();
+        assert_eq!(seen[0].pin_policy, PinPolicy::Prefer);
+        assert_eq!(seen[1].pin_policy, PinPolicy::Strict);
     }
 
     #[tokio::test]
