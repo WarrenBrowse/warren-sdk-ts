@@ -21,6 +21,14 @@ warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = 
 
 [build-dependencies]
 napi-build = "2"
+# Reads a bench build's configuration (build.rs); unused otherwise.
+serde_json = "1"
+
+[features]
+# Points the addon's default root pin at the bench WARREN_HOST_BENCH_CONFIG
+# names and exports benchBuild() (build.rs, src/lib.rs). Refused on CI; the
+# package loader (index.cjs) and the prebuild packaging refuse such an addon.
+bench = []
 
 # Mirror of warren-sdk-rs's workspace `[patch]` table, less the crates only its
 # TUN datapath pulls in. The engine and contract crates are git deps of

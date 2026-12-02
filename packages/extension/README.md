@@ -260,6 +260,29 @@ same exit), an authenticated SOCKS5 CONNECT through the tunnel, `disconnect`,
 and a connect through an entry in another country whose answer must still name
 the exit's country.
 
+### A bench build (tests against an isolated fleet only)
+
+`--features bench` points the helper at a test fleet's own API and keys, read
+at build time from the JSON file `WARREN_HOST_BENCH_CONFIG` names (the format of
+the extension's `WARREN_BENCH_CONFIG`: `apiBase`, `serverPubkeysHex`,
+`multihopRootPubkeysHex`). The bench's keys replace the product's, nothing is
+relaxed. The napi addon takes the same option for its default root pin.
+
+```bash
+WARREN_HOST_BENCH_CONFIG=/abs/bench.json cargo build --release --features bench --bin warren-host-bench
+```
+
+What keeps it from shipping, each refusal tested (`src/bench.rs`,
+`scripts/ci/test_refuse_bench_helper.py`, `packages/node/test/bench-guard.test.ts`):
+its build script refuses to run when `CI` is set; the feature and the binary
+name `warren-host-bench` are tied at compile time, both ways; its `--version`
+(and the addon's `benchBuild()`) carries `BENCH, not for release`, which the
+release workflow, the macOS package script, both Windows scripts and the napi
+prebuilds refuse; the package's addon loader refuses an addon exporting
+`benchBuild`; and the bench helper refuses `install`, `uninstall` and `status`,
+keeps its floors next to its own binary, and so never touches the helper a user
+has installed. Register it in a throwaway browser profile instead.
+
 ### Releases
 
 `.github/workflows/release-host.yml` publishes one channel per tag:

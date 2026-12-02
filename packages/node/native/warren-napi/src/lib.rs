@@ -285,14 +285,44 @@ fn tunnel_exit(exit: &VerifiedExit) -> TunnelExit {
 }
 
 /// The roots the directory's operational certificate must chain to: the ones
-/// named, else the product's, unless the caller allows any root (the SDK
-/// trusts the first root it meets when none is pinned).
+/// named, else the product's (the bench's in a bench build), unless the caller
+/// allows any root (the SDK trusts the first root it meets when none is
+/// pinned).
 fn root_pins(single: Option<String>, more: Option<Vec<String>>, allow_any: bool) -> Vec<String> {
     let named: Vec<String> = single.into_iter().chain(more.unwrap_or_default()).collect();
     if named.is_empty() && !allow_any {
-        return vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()];
+        return default_root_pins();
     }
     named
+}
+
+/// The roots pinned when the caller names none: the product's, replaced (not
+/// joined) by the bench's in a bench build.
+fn default_root_pins() -> Vec<String> {
+    #[cfg(feature = "bench")]
+    {
+        env!("WARREN_BENCH_ROOT_PINS")
+            .split(',')
+            .map(str::to_owned)
+            .collect()
+    }
+    #[cfg(not(feature = "bench"))]
+    {
+        vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
+    }
+}
+
+/// Says this addon is a bench build and names its bench: the package's loader
+/// (`index.cjs`) refuses an addon exporting it, and the prebuild packaging
+/// refuses the marker it carries. A product build has no such export.
+#[cfg(feature = "bench")]
+#[napi]
+pub fn bench_build() -> String {
+    format!(
+        "warren-napi {} (BENCH, not for release: {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("WARREN_BENCH_API_BASE")
+    )
 }
 
 /// Names the place a pinned session leaves through as `exitInUse()` reports
@@ -1781,6 +1811,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "bench"))]
     #[test]
     fn a_proxy_naming_no_root_pins_the_product_root_unless_it_allows_any() {
         // "Empty = root TOFU" in the SDK: an entry point that leaves the root
@@ -1794,6 +1825,17 @@ mod tests {
             root_pins(Some("aa".repeat(32)), Some(vec!["bb".repeat(32)]), false),
             vec!["aa".repeat(32), "bb".repeat(32)]
         );
+    }
+
+    #[cfg(feature = "bench")]
+    #[test]
+    fn a_bench_addon_pins_the_bench_root_in_place_of_the_product_and_says_bench() {
+        let roots = root_pins(None, None, false);
+        assert!(!roots.is_empty());
+        assert!(!roots
+            .iter()
+            .any(|r| r == warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX));
+        assert!(bench_build().contains("BENCH, not for release"));
     }
 
     #[test]

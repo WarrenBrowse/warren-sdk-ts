@@ -33,6 +33,11 @@ case "${1:?usage: napi-windows.sh <prepare|build>}" in
         test -n "$src"
         # napi names it win32-x64-msvc; the loader wants <platform>-<arch>.
         [ "$src" = warren-napi.win32-x64.node ] || mv "$src" warren-napi.win32-x64.node
+        # Never a bench build (the addon's bench feature): its marker, the
+        # check scripts/ci/refuse-bench-helper.py makes elsewhere.
+        if grep -aqF 'BENCH, not for release' warren-napi.win32-x64.node; then
+            echo "::error::the addon is a bench build: a bench build is never packaged" >&2; exit 1
+        fi
         cd - > /dev/null
         export_outputs "$crate/warren-napi.win32-x64.node"
         ;;

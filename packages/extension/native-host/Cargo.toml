@@ -15,6 +15,17 @@ path = "src/lib.rs"
 name = "warren-host"
 path = "src/main.rs"
 
+# The helper pointed at a bench, for tests against an isolated fleet only:
+# see src/bench.rs. Refused on CI by build.rs; never packaged.
+[[bin]]
+name = "warren-host-bench"
+path = "src/bench_main.rs"
+required-features = ["bench"]
+
+[features]
+# Points the helper at the bench WARREN_HOST_BENCH_CONFIG names (build.rs).
+bench = []
+
 [dependencies]
 # The Warren engine, pinned by commit to the same warren-sdk-rs revision as the
 # napi binding (packages/node/native/warren-napi/Cargo.toml), so the helper and
@@ -29,6 +40,10 @@ serde_json = "1"
 zeroize = { version = "1", features = ["serde"] }
 hex = "0.4"
 thiserror = "2"
+
+[build-dependencies]
+# Reads a bench build's configuration (src/bench_config.rs); unused otherwise.
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"

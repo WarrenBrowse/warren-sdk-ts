@@ -354,11 +354,18 @@ impl EngineBackend {
         let multihop =
             FileGenerationStore::new(dir.join("multihop_generation")).map_err(unusable)?;
         let server_key = FileServerKeyStore::new(dir.join("server_key")).map_err(unusable)?;
-        Ok(WarrenClient::builder()
+        // The product's API and keys, or a bench build's in their place.
+        let endpoint = crate::bench::endpoint(channel);
+        let mut builder = WarrenClient::builder()
             .identity(identity)
-            .api_base(channel.api_url())
-            .server_pubkey_pin(product::SERVER_PUBKEY_HEX)
-            .multihop_root_pubkey_pin(product::MULTIHOP_ROOT_PUBKEY_HEX)
+            .api_base(endpoint.api_base);
+        for key in endpoint.server_pins {
+            builder = builder.server_pubkey_pin(key);
+        }
+        for root in endpoint.root_pins {
+            builder = builder.multihop_root_pubkey_pin(root);
+        }
+        Ok(builder
             .generation_store(Arc::new(relay))
             .multihop_generation_store(Arc::new(multihop))
             .server_key_store(Arc::new(server_key))

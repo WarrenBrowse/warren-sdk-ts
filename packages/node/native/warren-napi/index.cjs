@@ -27,4 +27,4 @@ if (!binding) {
   );
 }
 
-module.exports = binding;
+module.exports = require('./bench-guard.cjs').refuseBenchBinding(binding);

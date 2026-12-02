@@ -21,6 +21,9 @@ x86_64="$2"
 version="$3"
 out="$4"
 
+# Never a bench build of the helper (src/bench.rs), whoever runs this.
+python3 -I "$(dirname "$0")/../../../../scripts/ci/refuse-bench-helper.py" "$arm64" "$x86_64"
+
 mkdir -p "$out"
 universal="$out/warren-host-macos-universal"
 lipo -create "$arm64" "$x86_64" -output "$universal"

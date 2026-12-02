@@ -160,6 +160,12 @@ jobs:
             mv "$src" "warren-napi.${{ matrix.name }}.node"
           fi
           ls -la warren-napi.${{ matrix.name }}.node
+          # Never a bench build of the addon (its bench feature, src/lib.rs):
+          # the marker it carries, the check scripts/ci/refuse-bench-helper.py
+          # makes on the helper.
+          if grep -aqF 'BENCH, not for release' "warren-napi.${{ matrix.name }}.node"; then
+            echo "::error::the addon is a bench build: a bench build is never packaged"; exit 1
+          fi
       # The addon is a library Node dlopens, so a layout dyld refuses fails
       # every require() of it: refuse it here, then load it for real.
       - name: dyld loads the addon

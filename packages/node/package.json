@@ -24,6 +24,7 @@
     "dist",
     "src",
     "native/warren-napi/index.cjs",
+    "native/warren-napi/bench-guard.cjs",
     "native/warren-napi/index.d.ts",
     "native/warren-napi/package.json",
     "native/warren-napi/*.node",

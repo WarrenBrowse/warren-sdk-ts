@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bench;
+pub mod bench_config;
 pub mod cli;
 pub mod engine;
 pub mod framing;

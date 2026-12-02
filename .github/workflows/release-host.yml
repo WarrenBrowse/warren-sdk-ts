@@ -253,6 +253,8 @@ jobs:
               fi
               ;;
           esac
+          # Never a bench build (src/bench.rs): refused by its marker.
+          python3 -I "$GITHUB_WORKSPACE/sdk-ts/scripts/ci/refuse-bench-helper.py" "$main"
           # The binary names the release and the channel it was built for.
           line="$("$main" --version | tr -d '\r')"
           [ "$line" = "warren-host $VERSION ($CHANNEL channel)" ] || { echo "::error::--version says: $line"; exit 1; }

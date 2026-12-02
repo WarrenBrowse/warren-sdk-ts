@@ -1,16 +1,25 @@
-//! `warren-host`: see the crate docs of [`warren_native_host`].
-
-#![forbid(unsafe_code)]
+// `warren-host`: see the crate docs of `warren_native_host`. The bench binary
+// `warren-host-bench` (`src/bench_main.rs`) includes this same file, built with
+// `--features bench`, so it holds no inner attribute (`include!` refuses one);
+// the crate's lints forbid unsafe code in both.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use warren_native_host::bench;
 use warren_native_host::cli::{self, Invocation, USAGE};
 use warren_native_host::engine::EngineBackend;
 use warren_native_host::host::{self, HostExit};
 use warren_native_host::ids::{Allowlist, BUILD_CHANNEL, Caller, ExtraIds};
 use warren_native_host::install::{self, Platform};
+
+// The bench feature and the bench binary name go together: the product
+// binary can never be built pointed at a bench, nor the bench one without it.
+const _: () = assert!(
+    cfg!(feature = "bench") == bench::same(env!("CARGO_BIN_NAME"), bench::BENCH_BIN),
+    "warren-host is never built with the bench feature, and warren-host-bench only with it"
+);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os()
@@ -19,6 +28,9 @@ fn main() -> ExitCode {
         .collect();
     match cli::parse(&args) {
         Ok(Invocation::Host(caller)) => run_host(&caller),
+        Ok(Invocation::Install { .. }) if bench::IS_BENCH => refused("install"),
+        Ok(Invocation::Uninstall) if bench::IS_BENCH => refused("uninstall"),
+        Ok(Invocation::Status) if bench::IS_BENCH => refused("status"),
         Ok(Invocation::Install { extra, interactive }) => {
             let code = run_install(&extra, interactive);
             if interactive && cfg!(windows) && std::io::stdin().is_terminal() {
@@ -48,11 +60,15 @@ fn main() -> ExitCode {
 }
 
 fn version_line() -> String {
-    format!(
-        "warren-host {} ({} channel)",
-        env!("CARGO_PKG_VERSION"),
-        BUILD_CHANNEL.name()
-    )
+    bench::version_line(BUILD_CHANNEL)
+}
+
+fn refused(command: &str) -> ExitCode {
+    eprintln!(
+        "warren-host-bench: {}",
+        bench::refusal(command).unwrap_or_default()
+    );
+    ExitCode::from(2)
 }
 
 /// The directory of the running binary: the ids recorded at install time
@@ -73,11 +89,15 @@ fn run_host(caller: &Caller) -> ExitCode {
         return ExitCode::from(1);
     }
     let state_root = match Platform::current() {
-        Ok(platform) => platform.state_dir(),
+        Ok(platform) => bench::state_root(platform.state_dir(), own_dir().as_deref()),
         Err(e) => {
             eprintln!("warren-host: {e}");
             return ExitCode::from(1);
         }
+    };
+    let Some(state_root) = state_root else {
+        eprintln!("warren-host: the bench helper cannot locate its own directory");
+        return ExitCode::from(1);
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

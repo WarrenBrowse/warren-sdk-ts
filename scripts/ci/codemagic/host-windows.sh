@@ -32,6 +32,11 @@ case "${1:?usage: host-windows.sh <prepare|build>}" in
         timed cargo test --locked --release --target "$target"
         timed cargo build --locked --release --target "$target"
         test -f "$bin" || { echo "::error::no binary at $bin" >&2; exit 1; }
+        # Never a bench build (src/bench.rs): the marker its version line
+        # carries, the check scripts/ci/refuse-bench-helper.py makes elsewhere.
+        if grep -aqF 'BENCH, not for release' "$bin"; then
+            echo "::error::$bin is a bench build: a bench build is never packaged" >&2; exit 1
+        fi
         line="$("$bin" --version | tr -d '\r')"
         [ "$line" = "warren-host $WARREN_VERSION ($WARREN_CHANNEL channel)" ] \
             || { echo "::error::--version says: $line" >&2; exit 1; }
