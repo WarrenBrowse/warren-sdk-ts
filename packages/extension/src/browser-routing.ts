@@ -551,6 +551,7 @@ export function attachFirefoxRouting(
   store: RoutingStore,
   credentials: CredentialProvider,
   local?: LocalProxyAuth,
+  ownOrigin?: string,
 ): void {
   proxy.onRequest.addListener(
     async (request) => {
@@ -571,7 +572,13 @@ export function attachFirefoxRouting(
         return FAIL_CLOSED_PROXY;
       }
       if (state.tier === 'lockdown') {
-        return state.exempt.some((h) => h.toLowerCase() === host)
+        // An exempt host goes direct for the extension's own calls only
+        // (`originUrl`, MDN proxy.RequestDetails): a page must not make the
+        // browser reach the API from the user's real address. Without
+        // `ownOrigin` the caller has not said whose requests these are, and
+        // the exemption stays as it was.
+        const ours = ownOrigin === undefined || (request.originUrl?.startsWith(ownOrigin) ?? false);
+        return ours && state.exempt.some((h) => h.toLowerCase() === host)
           ? { type: 'direct' }
           : FAIL_CLOSED_PROXY;
       }

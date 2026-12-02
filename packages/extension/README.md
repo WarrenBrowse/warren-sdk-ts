@@ -87,6 +87,15 @@ launch. Auto-lock and explicit lock wipe both.
   request stalls except loopback and the exempt hosts, which should be exactly
   what reconnecting needs (the Warren API). Keep the store in
   `chrome.storage.local` so the hold survives a browser restart and an update.
+  An exempt host leaves from the user's real address. On Firefox, pass the
+  extension's own origin (`runtime.getURL('')`) to `attachFirefoxRouting`:
+  only requests whose `originUrl` is that origin reach an exempt host, so a
+  page cannot use the hold to reach it. Chromium's `bypassList` is
+  profile-wide and cannot tell requesters apart: during a hold, a page can make
+  the browser send a request to the exempt host directly. What that gives the
+  page: the host sees the user's real address and the page's `Origin`; the
+  page cannot read the answer unless the host's CORS allows it. Residual,
+  Chromium only.
 - **Supply chain is the real risk** (per the 2025 wallet-extension breaches):
   the vault crypto is table stakes; protect the release pipeline (hardware-backed
   store keys, pinned/audited deps, signed commits, mandatory pre-publish review,

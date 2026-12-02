@@ -525,6 +525,8 @@ describe('attachFirefoxRouting', () => {
   });
 });
 
+const OWN_ORIGIN = 'moz-extension://own-uuid/';
+
 describe('attachFirefoxRouting under a lockdown', () => {
   const SESSION = { username: 'warren', password: 'session-secret' };
   function listen(
@@ -533,7 +535,7 @@ describe('attachFirefoxRouting under a lockdown', () => {
       forListener: (address: string) => (address === MULTIHOP.socks5 ? SESSION : undefined),
     },
   ) {
-    let listener: ((r: { url: string }) => unknown) | undefined;
+    let listener: ((r: { url: string; originUrl?: string }) => unknown) | undefined;
     attachFirefoxRouting(
       {
         onRequest: {
@@ -545,8 +547,12 @@ describe('attachFirefoxRouting under a lockdown', () => {
       store,
       provider,
       local,
+      OWN_ORIGIN,
     );
-    return (url: string) => listener?.({ url });
+    // The extension's own requests come from its origin, as the background's
+    // API calls do.
+    return (url: string, originUrl = `${OWN_ORIGIN}background.js`) =>
+      listener?.({ url, originUrl });
   }
 
   it('stalls every browsing request, with no credential offered to anyone', async () => {
@@ -555,6 +561,22 @@ describe('attachFirefoxRouting under a lockdown', () => {
     const route = listen(store);
     expect(await route('https://example.com/')).toEqual(FAIL_CLOSED_PROXY);
     expect(await route('http://example.org/path')).toEqual(FAIL_CLOSED_PROXY);
+  });
+
+  it("lets an exempt host through only for the extension's own requests, never a page's", async () => {
+    // A page cannot make the browser call the API from the user's real
+    // address while the lockdown holds it.
+    const store = memoryRoutingStore();
+    await store.save(LOCKDOWN);
+    const route = listen(store);
+    expect(await route('https://api.example.com/v1/exits')).toEqual({ type: 'direct' });
+    expect(await route('https://api.example.com/v1/exits', 'https://page.example/')).toEqual(
+      FAIL_CLOSED_PROXY,
+    );
+    expect(
+      await route('https://api.example.com/v1/exits', 'moz-extension://another-uuid/x'),
+      'another extension',
+    ).toEqual(FAIL_CLOSED_PROXY);
   });
 
   it('lets exactly the exempt hosts and loopback through, so reconnecting stays possible', async () => {
