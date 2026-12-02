@@ -1,3 +1,4 @@
+import { MULTIHOP_ROOT_PUBKEYS_HEX, SERVER_PUBKEYS_HEX } from '../product.js';
 import { WarrenDiscoveryError } from './errors.js';
 import {
   type VerifiedDirectory,
@@ -65,11 +66,21 @@ export class InMemoryServerKeyStore implements ServerKeyStore {
 
 /** Policy options for {@link acceptSignedRelayList} / {@link acceptMultihopDirectory}. */
 export interface AcceptOptions {
-  /** Explicit server pubkey pins (64-char hex). Take precedence over the TOFU store. */
+  /** Explicit server pubkey pins (64-char hex). When none is given, the
+   * product's keys ({@link SERVER_PUBKEYS_HEX}) are pinned, unless
+   * {@link AcceptOptions.allowAnyServerKey} is set. */
   pins?: readonly string[];
+  /** Trust whatever key signs the document: on first use through
+   * {@link AcceptOptions.serverKeyStore} when one is given, on every read
+   * otherwise. For a test or a private deployment only: a client that sets it
+   * accepts a list or a directory from whoever can answer its API requests.
+   * Also leaves the directory's root to trust on first use unless
+   * {@link AcceptDirectoryOptions.rootPins} is set. */
+  allowAnyServerKey?: boolean;
   /** Anti-rollback floor persistence. Omitted: no rollback protection. */
   generationStore?: GenerationStore;
-  /** TOFU server-key persistence, consulted only when `pins` is empty. */
+  /** TOFU server-key persistence, consulted only when `pins` is empty and
+   * {@link AcceptOptions.allowAnyServerKey} is set. */
   serverKeyStore?: ServerKeyStore;
   /** Wall clock, unix epoch seconds. Defaults to the system clock. */
   now?: number;
@@ -77,14 +88,25 @@ export interface AcceptOptions {
 
 /** Options for {@link acceptMultihopDirectory}. */
 export interface AcceptDirectoryOptions extends AcceptOptions {
-  /** Offline ROOT pubkey pins for the operational-cert check (64-char hex). */
+  /** Offline ROOT pubkey pins for the operational-cert check (64-char hex).
+   * When none is given, the product's roots ({@link MULTIHOP_ROOT_PUBKEYS_HEX})
+   * are pinned, unless {@link AcceptOptions.allowAnyServerKey} is set. */
   rootPins?: readonly string[];
 }
 
 function effectivePins(opts: AcceptOptions): readonly string[] | undefined {
   if (opts.pins && opts.pins.length > 0) return opts.pins;
+  // Without an explicit opt-in, a document signed by anyone but the product
+  // keys is refused: the API host, or whoever answers for it, is not trusted
+  // to name its own signer.
+  if (!opts.allowAnyServerKey) return SERVER_PUBKEYS_HEX;
   const tofu = opts.serverKeyStore?.loadPin();
   return tofu !== undefined ? [tofu] : undefined;
+}
+
+function effectiveRootPins(opts: AcceptDirectoryOptions): readonly string[] | undefined {
+  if (opts.rootPins && opts.rootPins.length > 0) return opts.rootPins;
+  return opts.allowAnyServerKey ? undefined : MULTIHOP_ROOT_PUBKEYS_HEX;
 }
 
 function finishAccept(
@@ -102,7 +124,11 @@ function finishAccept(
   opts.generationStore?.storeFloor(generation);
   // Trust-on-first-use: with no explicit pins, remember the verified server key
   // the first time so later fetches are pinned to it.
-  if ((!opts.pins || opts.pins.length === 0) && opts.serverKeyStore?.loadPin() === undefined) {
+  if (
+    opts.allowAnyServerKey &&
+    (!opts.pins || opts.pins.length === 0) &&
+    opts.serverKeyStore?.loadPin() === undefined
+  ) {
     opts.serverKeyStore?.storePin(serverPubkeyHex);
   }
 }
@@ -147,7 +173,11 @@ export function acceptMultihopDirectory(
   json: string,
   options: AcceptDirectoryOptions = {},
 ): VerifiedDirectory {
-  const verified = verifyMultihopDirectory(json, effectivePins(options), options.rootPins);
+  const verified = verifyMultihopDirectory(
+    json,
+    effectivePins(options),
+    effectiveRootPins(options),
+  );
   const now = options.now ?? Math.floor(Date.now() / 1000);
   finishAccept(
     options,

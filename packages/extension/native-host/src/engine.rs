@@ -1019,3 +1019,39 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod product_pin_tests {
+    use warren_sdk::product;
+
+    /// The 64-hex keys quoted in `export const <name>` of the TypeScript
+    /// core's product anchors.
+    fn ts_key_set(name: &str) -> Vec<String> {
+        let source = include_str!("../../../core/src/product.ts");
+        let start = source
+            .find(&format!("export const {name}"))
+            .unwrap_or_else(|| panic!("{name} is declared in product.ts"));
+        let block = &source[start..];
+        let block = &block[..block.find("]);").expect("the set closes")];
+        block
+            .split('\'')
+            .filter(|part| part.len() == 64 && part.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_typescript_core_pins_the_contracts_signing_key_and_directory_root() {
+        // The extension's background verifies the list and the directory in
+        // TypeScript with these sets; this helper pins the contract's keys.
+        // One source of truth: a key changed on one side must fail here.
+        assert_eq!(
+            ts_key_set("SERVER_PUBKEYS_HEX"),
+            vec![product::SERVER_PUBKEY_HEX.to_owned()]
+        );
+        assert_eq!(
+            ts_key_set("MULTIHOP_ROOT_PUBKEYS_HEX"),
+            vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
+        );
+    }
+}

@@ -5,6 +5,7 @@ import process from 'node:process';
 import {
   API_BASE_URL_BY_CHANNEL,
   type ProductChannel,
+  SERVER_PUBKEYS_HEX,
   WarrenApiClient,
   apiBaseUrl,
   encodeDeviceIdentity,
@@ -58,14 +59,14 @@ export function hostApiBase(config: NativeHostConfig, channel: ProductChannel | 
 }
 
 /**
- * Resolves the discovery pin: the configured one, or the signer of the current
- * signed relay list on first use (TOFU). Fetched over the public unsigned
- * `/v1/exits` endpoint so no account is needed just to learn the pin.
+ * Resolves the discovery pin: the configured one, or the product key the
+ * other clients pin ({@link SERVER_PUBKEYS_HEX}). Never the signer of whatever
+ * list the API serves: that would let whoever answers for the API name its
+ * own key.
  */
 export async function resolveServerPin(config: NativeHostConfig, apiBase: string): Promise<string> {
-  if (config.serverPubkeyPin) return config.serverPubkeyPin;
-  const client = new WarrenApiClient({ baseUrl: apiBase });
-  return verifySignedRelayList(await client.exits()).serverPubkeyHex;
+  void apiBase;
+  return config.serverPubkeyPin ?? (SERVER_PUBKEYS_HEX[0] as string);
 }
 
 /**
@@ -156,7 +157,7 @@ export function runNativeHost(config: NativeHostConfig): Promise<void> {
       const client = new WarrenApiClient({ baseUrl: hostApiBase(config, channel) });
       const verified = verifySignedRelayList(
         await client.exits(),
-        config.serverPubkeyPin ? [config.serverPubkeyPin] : undefined,
+        config.serverPubkeyPin ? [config.serverPubkeyPin] : SERVER_PUBKEYS_HEX,
       );
       return verified.relays.map((relay) => ({
         country: relay.country,

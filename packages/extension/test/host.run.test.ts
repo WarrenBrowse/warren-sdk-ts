@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseDeviceIdentity } from '@warrenbrowse/sdk-core';
+import { SERVER_PUBKEYS_HEX, parseDeviceIdentity } from '@warrenbrowse/sdk-core';
 import type {
   NativeProxyEndpoints,
   NativeProxyOptions,
@@ -10,7 +10,7 @@ import type {
   ProxyMetrics,
 } from '@warrenbrowse/sdk-node';
 import { describe, expect, it } from 'vitest';
-import { hostTunnelFactory } from '../src/host/run.js';
+import { hostTunnelFactory, resolveServerPin } from '../src/host/run.js';
 import { HostSession } from '../src/host/session.js';
 import type { HostMessage } from '../src/protocol.js';
 
@@ -104,5 +104,18 @@ describe('the Node host tunnel factory', () => {
     expect(connected).toMatchObject({ id: 1, ok: true, type: 'connect' });
     expect(connected).not.toHaveProperty('exit');
     expect(status).not.toHaveProperty('exit');
+  });
+});
+
+describe('the Node host server pin', () => {
+  it('pins the product key when none is configured, without trusting the first signer', async () => {
+    // An unreachable API: a pin learnt from the network would fail here.
+    await expect(resolveServerPin({}, 'https://api.invalid')).resolves.toBe(SERVER_PUBKEYS_HEX[0]);
+  });
+
+  it('keeps a configured pin', async () => {
+    await expect(
+      resolveServerPin({ serverPubkeyPin: 'ab'.repeat(32) }, 'https://api.invalid'),
+    ).resolves.toBe('ab'.repeat(32));
   });
 });

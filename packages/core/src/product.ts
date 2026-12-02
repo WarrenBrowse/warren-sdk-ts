@@ -41,3 +41,25 @@ export const productChannel: ProductChannel = resolveProductChannel(selector());
 
 /** Compiled default API base URL, the one every consumer falls back to. */
 export const apiBaseUrl: string = API_BASE_URL_BY_CHANNEL[productChannel];
+
+/**
+ * The keys that sign the exit list (`/v1/exits`, `/v2/exits`) and the
+ * multi-hop directory envelope, as a set: a signature by any key of the set
+ * verifies, which is how a rotation runs (the next key joins the set in a
+ * release, the stack switches once that release is out, the old key leaves in
+ * a later release). A mirror of warren-contract `product.rs`
+ * `SERVER_PUBKEY_HEX`, the key the desktop daemon and the extension's helper
+ * pin for every channel; the helper's tests hold this file to the contract.
+ */
+export const SERVER_PUBKEYS_HEX: readonly string[] = Object.freeze([
+  '4c2c9253c426ae4db4cc88703f9ac802a020420c7fea6479c87af530ada72c3e',
+]);
+
+/**
+ * The offline roots the multi-hop directory's operational certificate must
+ * chain to, as a set with the same rotation rule. A mirror of warren-contract
+ * `product.rs` `MULTIHOP_ROOT_PUBKEY_HEX`, held to it the same way.
+ */
+export const MULTIHOP_ROOT_PUBKEYS_HEX: readonly string[] = Object.freeze([
+  '33cd9279ad06d1ee884235e763b876fa70598094944bdcfb82375bd9aaa67b08',
+]);
