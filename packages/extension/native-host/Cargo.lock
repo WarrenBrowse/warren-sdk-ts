@@ -3023,7 +3023,7 @@ dependencies = [
 
 [[package]]
 name = "warren-native-host"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "futures-util",
  "hex",
