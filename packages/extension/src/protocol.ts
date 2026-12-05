@@ -44,6 +44,19 @@
  * refused with `protocol`. A connect the registry refuses fails with the code
  * `device_revoked` (the extension forgets its identity and signs out) or
  * `device_limit` (the account's device list is full).
+ *
+ * A connect answers once its tunnel's first session is up, so a request sent
+ * next is carried, and the status read next names where it leaves. A connect
+ * that gets no first session answers with its error within 30 s
+ * (`FIRST_SESSION_WITHIN` in warren-sdk-rs): `not_authorized`,
+ * `device_limit`, `banned`, `policy_refused`, `no_reachable_entry` or
+ * `clock_skew` for an exit's refusal no redial heals,
+ * `exit_unreachable` when no exit answered within the bound, and
+ * `location_unavailable` when the chosen location is withdrawn and nothing
+ * else took the session. A disconnect, or the port closing, while a connect
+ * waits ends it at once, the connect answering `tunnel`. Every one is an error
+ * answer of the usual shape, so the version stays 3; host 0.1.9 and older
+ * answered on the bound listeners, before any session.
  */
 import type { ProductChannel } from '@warrenbrowse/sdk-core';
 

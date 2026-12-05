@@ -16,8 +16,8 @@ use warren_sdk::net::ProxyConfig;
 use warren_sdk::product::{self, Channel};
 use warren_sdk::{
     Circuit, ConnectionState, ExitPin, ExitPlace, FileGenerationStore, FileServerKeyStore,
-    PinPolicy, PinState, ProxyListeners, SdkError, SupervisedProxyHandle, WarrenClient,
-    WarrenClientBuilder,
+    FirstSessionError, PinPolicy, PinState, ProxyListeners, SdkError, SupervisedProxyHandle,
+    WarrenClient, WarrenClientBuilder,
 };
 use zeroize::Zeroizing;
 
@@ -101,6 +101,56 @@ pub fn map_sdk_error(e: &SdkError) -> HostError {
         | SdkError::DaitaConfig(_) => HostError::new(ErrorCode::Config, e.to_string()),
         SdkError::Build(_) => HostError::new(ErrorCode::Config, e.to_string()),
         _ => HostError::new(ErrorCode::Tunnel, e.to_string()),
+    }
+}
+
+/// Maps a first session that did not come up to a code the extension can
+/// tell apart: a refusal by its cause, a bound that passed by where the
+/// datapath stood. Fixed strings: nothing names the exit or the account.
+#[must_use]
+pub fn map_first_session_error(e: &FirstSessionError) -> HostError {
+    use warren_sdk::transport::FatalCause;
+    match e {
+        FirstSessionError::Refused(cause) => match cause {
+            FatalCause::NotAuthorized => HostError::new(
+                ErrorCode::NotAuthorized,
+                "the exit refused the account: it has no active subscription",
+            ),
+            FatalCause::DeviceLimit => HostError::new(
+                ErrorCode::DeviceLimit,
+                "the account already has as many devices as it may",
+            ),
+            FatalCause::Banned => HostError::new(ErrorCode::Banned, "the account is suspended"),
+            FatalCause::NoReachableEntry => HostError::new(
+                ErrorCode::NoReachableEntry,
+                "this network reaches none of the entry relays",
+            ),
+            FatalCause::ClockSkew => HostError::new(
+                ErrorCode::ClockSkew,
+                "the device clock is too far from the exits' clock",
+            ),
+            // `PolicyRefused`, and a cause this build does not know yet: a
+            // refusal all the same, never a retry.
+            _ => HostError::new(ErrorCode::PolicyRefused, "the exit refused the session"),
+        },
+        FirstSessionError::NotWithin {
+            within,
+            pin: PinState::PinnedLocationUnavailable,
+        } => HostError::new(
+            ErrorCode::LocationUnavailable,
+            format!(
+                "the chosen location is under maintenance and no other exit took the session within {} s",
+                within.as_secs()
+            ),
+        ),
+        FirstSessionError::NotWithin { within, .. } => HostError::new(
+            ErrorCode::ExitUnreachable,
+            format!("no exit answered within {} s", within.as_secs()),
+        ),
+        _ => HostError::new(
+            ErrorCode::Tunnel,
+            "the tunnel stopped before its first session",
+        ),
     }
 }
 
@@ -616,6 +666,13 @@ impl HostTunnel for EngineTunnel {
                 .await
                 .map_err(|e| map_sdk_error(&e))?,
         };
+        // The proxy dials in the background: answer once a request sent next
+        // is carried, or with why it cannot be. On an error the handle drops
+        // here, which stops the dialling and closes the listeners.
+        handle
+            .first_session(warren_sdk::FIRST_SESSION_WITHIN)
+            .await
+            .map_err(|e| map_first_session_error(&e))?;
         let listeners = Listeners {
             endpoints: Endpoints {
                 socks5: handle.local_addr().to_string(),
@@ -1051,6 +1108,67 @@ mod tests {
             map_sdk_error(&SdkError::EmptyDaitaPool).code,
             ErrorCode::Config
         );
+    }
+
+    #[test]
+    fn a_first_session_that_did_not_come_up_crosses_as_a_code_the_extension_tells_apart() {
+        use warren_sdk::transport::FatalCause;
+        let within = std::time::Duration::from_secs(30);
+        let cases = [
+            (
+                FirstSessionError::Refused(FatalCause::NotAuthorized),
+                ErrorCode::NotAuthorized,
+                "not_authorized",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::DeviceLimit),
+                ErrorCode::DeviceLimit,
+                "device_limit",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::Banned),
+                ErrorCode::Banned,
+                "banned",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::PolicyRefused),
+                ErrorCode::PolicyRefused,
+                "policy_refused",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::NoReachableEntry),
+                ErrorCode::NoReachableEntry,
+                "no_reachable_entry",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::ClockSkew),
+                ErrorCode::ClockSkew,
+                "clock_skew",
+            ),
+            (
+                FirstSessionError::NotWithin {
+                    within,
+                    pin: PinState::Connecting,
+                },
+                ErrorCode::ExitUnreachable,
+                "exit_unreachable",
+            ),
+            (
+                FirstSessionError::NotWithin {
+                    within,
+                    pin: PinState::PinnedLocationUnavailable,
+                },
+                ErrorCode::LocationUnavailable,
+                "location_unavailable",
+            ),
+            (FirstSessionError::Stopped, ErrorCode::Tunnel, "tunnel"),
+        ];
+        for (error, code, wire) in cases {
+            let mapped = map_first_session_error(&error);
+            assert_eq!(mapped.code, code, "{error:?}");
+            assert_eq!(mapped.code.as_str(), wire, "{error:?}");
+            assert!(!mapped.message.is_empty(), "{error:?} says why");
+        }
     }
 
     #[test]

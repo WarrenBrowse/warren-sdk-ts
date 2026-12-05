@@ -52,6 +52,21 @@ pub enum ErrorCode {
     /// The account holds as many devices as it may: this install is issued
     /// nothing until another one is revoked.
     DeviceLimit,
+    /// The exit refused the account: no active subscription.
+    NotAuthorized,
+    /// The account is suspended.
+    Banned,
+    /// The exit refused the session without saying why.
+    PolicyRefused,
+    /// This network reaches none of the entry relays.
+    NoReachableEntry,
+    /// The device clock is too far from the exits' for a session.
+    ClockSkew,
+    /// No exit answered within the connect's bound.
+    ExitUnreachable,
+    /// The chosen location is withdrawn and no other exit took the session
+    /// within the connect's bound.
+    LocationUnavailable,
 }
 
 impl ErrorCode {
@@ -74,6 +89,13 @@ impl ErrorCode {
             Self::BadClock => "bad_clock",
             Self::DeviceRevoked => "device_revoked",
             Self::DeviceLimit => "device_limit",
+            Self::NotAuthorized => "not_authorized",
+            Self::Banned => "banned",
+            Self::PolicyRefused => "policy_refused",
+            Self::NoReachableEntry => "no_reachable_entry",
+            Self::ClockSkew => "clock_skew",
+            Self::ExitUnreachable => "exit_unreachable",
+            Self::LocationUnavailable => "location_unavailable",
         }
     }
 }
@@ -235,6 +257,9 @@ pub struct HostSession<B: HostBackend> {
     backend: B,
     outbox: Outbox,
     inner: Arc<Mutex<Inner<B::Tunnel>>>,
+    /// The generation every teardown moves to, sent under the lock that
+    /// bumps it: a connect still waiting for its first session listens.
+    torn: tokio::sync::watch::Sender<u64>,
 }
 
 impl<B: HostBackend> HostSession<B> {
@@ -253,6 +278,7 @@ impl<B: HostBackend> HostSession<B> {
                 channel: None,
                 generation: 0,
             })),
+            torn: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -337,7 +363,7 @@ impl<B: HostBackend> HostSession<B> {
     }
 
     async fn connect(&self, id: &Value, request: ConnectRequest) {
-        let (generation, channel) = {
+        let (generation, channel, mut torn) = {
             let mut inner = lock(&self.inner);
             if inner.closed {
                 drop(inner);
@@ -349,7 +375,8 @@ impl<B: HostBackend> HostSession<B> {
             }
             inner.connecting = true;
             inner.generation += 1;
-            (inner.generation, inner.channel)
+            // Subscribed under the lock a teardown bumps under: none is missed.
+            (inner.generation, inner.channel, self.torn.subscribe())
         };
         let ConnectRequest {
             mnemonic,
@@ -378,16 +405,25 @@ impl<B: HostBackend> HostSession<B> {
             .await
         {
             Err(e) => Err((None, e)),
-            Ok(mut tunnel) => match tunnel.connect(options).await {
-                Err(e) => Err((Some(tunnel), e)),
-                Ok(l) if l.username.is_empty() || l.password.is_empty() => Err((
+            Ok(mut tunnel) => match tokio::select! {
+                // A disconnect, or the browser leaving, ends the wait for the
+                // first session at once: the tunnel is shut down below.
+                _ = torn.changed() => None,
+                connected = tunnel.connect(options) => Some(connected),
+            } {
+                None => Err((
+                    Some(tunnel),
+                    HostError::new(ErrorCode::Tunnel, "disconnected while connecting"),
+                )),
+                Some(Err(e)) => Err((Some(tunnel), e)),
+                Some(Ok(l)) if l.username.is_empty() || l.password.is_empty() => Err((
                     Some(tunnel),
                     HostError::new(
                         ErrorCode::Protocol,
                         "the tunnel reported no listener credentials",
                     ),
                 )),
-                Ok(listeners) => Ok((tunnel, listeners)),
+                Some(Ok(listeners)) => Ok((tunnel, listeners)),
             },
         };
 
@@ -465,6 +501,7 @@ impl<B: HostBackend> HostSession<B> {
         let tunnel = {
             let mut inner = lock(&self.inner);
             inner.generation += 1;
+            self.torn.send_replace(inner.generation);
             inner.endpoints = None;
             inner.exit = None;
             inner.state = HostState::Disconnected;
@@ -1166,6 +1203,52 @@ mod tests {
         gate.notify_one();
         h.send(connect(4)).await;
         assert_eq!(h.last()["ok"], true);
+    }
+
+    /// A connect answers once its first session is up, which can take its
+    /// whole bound: a disconnect, or the browser leaving, must not wait for
+    /// it, and the tunnel it was building must not outlive them.
+    #[tokio::test]
+    async fn a_disconnect_ends_a_connect_still_waiting_for_its_first_session_at_once() {
+        let gate = Arc::new(Notify::new());
+        let h = Harness::new(Fake {
+            gate: Some(Arc::clone(&gate)),
+            ..Fake::default()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(h.send(connect(1)), async {
+                tokio::task::yield_now().await;
+                h.send(json!({ "id": 2, "type": "disconnect" })).await;
+            })
+        })
+        .await
+        .expect("the connect answers without its first session");
+        let answer = h.sent().into_iter().find(|m| m["id"] == 1).unwrap();
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["code"], "tunnel");
+        assert_eq!(h.shutdowns(), 1, "the tunnel being built is shut down");
+        h.send(json!({ "id": 3, "type": "status" })).await;
+        assert_eq!(h.last()["state"], "disconnected");
+    }
+
+    #[tokio::test]
+    async fn the_browser_leaving_ends_a_connect_still_waiting_for_its_first_session_at_once() {
+        let gate = Arc::new(Notify::new());
+        let h = Harness::new(Fake {
+            gate: Some(Arc::clone(&gate)),
+            ..Fake::default()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(h.send(connect(1)), async {
+                tokio::task::yield_now().await;
+                h.session.close().await;
+            })
+        })
+        .await
+        .expect("the connect answers without its first session");
+        assert_eq!(h.shutdowns(), 1, "the tunnel being built is shut down");
+        let answer = h.sent().into_iter().find(|m| m["id"] == 1).unwrap();
+        assert_eq!(answer["ok"], false);
     }
 
     #[tokio::test]
