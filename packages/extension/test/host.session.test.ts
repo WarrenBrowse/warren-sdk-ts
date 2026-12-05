@@ -401,7 +401,84 @@ describe('HostSession', () => {
     await session.close();
     expect(tunnel.shutdownCalls).toBe(1);
   });
+
+  // A connect answers once its first session is up, which can take its whole
+  // bound. The addon ends that wait when the tunnel is shut down, as
+  // `ProxyTunnel.shutdown` does; the session must ask for it.
+  it('a disconnect ends a connect still waiting for its first session at once', async () => {
+    const tunnel = new WaitingTunnel();
+    const { session, sent } = makeSession(tunnel);
+    const connecting = session.handle({ id: 1, type: 'connect', mnemonic: M });
+    await tunnel.dialing;
+    await session.handle({ id: 2, type: 'disconnect' });
+    await connecting;
+
+    expect(sent.find((m) => 'id' in m && m.id === 1)).toMatchObject({ ok: false, code: 'tunnel' });
+    expect(tunnel.shutdownCalls).toBeGreaterThanOrEqual(1);
+    await session.handle({ id: 3, type: 'status' });
+    expect(sent.at(-1)).toEqual({ id: 3, ok: true, type: 'status', state: 'disconnected' });
+  });
+
+  it('the browser leaving ends a connect still waiting for its first session at once', async () => {
+    const tunnel = new WaitingTunnel();
+    const { session, sent } = makeSession(tunnel);
+    const connecting = session.handle({ id: 1, type: 'connect', mnemonic: M });
+    await tunnel.dialing;
+    await session.close();
+    await connecting;
+
+    expect(sent.find((m) => 'id' in m && m.id === 1)).toMatchObject({ ok: false });
+    expect(tunnel.shutdownCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a tunnel that comes up after a disconnect is shut down, never kept', async () => {
+    // A tunnel that ignores the shutdown asked while it dials, and lands.
+    const tunnel = new WaitingTunnel({ landsAnyway: true });
+    const { session, sent } = makeSession(tunnel);
+    const connecting = session.handle({ id: 1, type: 'connect', mnemonic: M });
+    await tunnel.dialing;
+    await session.handle({ id: 2, type: 'disconnect' });
+    tunnel.land();
+    await connecting;
+
+    expect(sent.find((m) => 'id' in m && m.id === 1)).toMatchObject({ ok: false, code: 'tunnel' });
+    expect(tunnel.shutdownCalls).toBeGreaterThanOrEqual(1);
+    await session.handle({ id: 3, type: 'status' });
+    expect(sent.at(-1)).toEqual({ id: 3, ok: true, type: 'status', state: 'disconnected' });
+  });
 });
+
+/** A tunnel whose connect waits for its first session: a shutdown ends the
+ * wait with the addon's `tunnel` refusal, unless `landsAnyway`, where only
+ * {@link land} ends it, with listeners. */
+class WaitingTunnel extends FakeTunnel {
+  readonly dialing: Promise<void>;
+  private dialed!: () => void;
+  private settle: ((outcome: Error | undefined) => void) | undefined;
+  constructor(private readonly options: { landsAnyway?: boolean } = {}) {
+    super();
+    this.dialing = new Promise((resolve) => {
+      this.dialed = resolve;
+    });
+  }
+  override async connect(options?: unknown) {
+    const outcome = await new Promise<Error | undefined>((resolve) => {
+      this.settle = resolve;
+      this.dialed();
+    });
+    if (outcome) throw outcome;
+    return super.connect(options);
+  }
+  land(): void {
+    this.settle?.(undefined);
+  }
+  override async shutdown(): Promise<void> {
+    await super.shutdown();
+    if (!this.options.landsAnyway) {
+      this.settle?.(Object.assign(new Error('shut down while connecting'), { code: 'tunnel' }));
+    }
+  }
+}
 
 describe('callerAllowed', () => {
   const argv = ['/usr/bin/node', 'run-host.mjs', 'chrome-extension://abcdefghijklmnop/'];

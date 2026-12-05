@@ -95,6 +95,12 @@ export class HostSession {
   private exit: ExtensionTunnelExit | undefined;
   private state: ExtensionVpnState = 'disconnected';
   private connecting = false;
+  /** The tunnel a connect is building, until it answers: a teardown shuts it
+   * down, which ends the addon's wait for its first session. */
+  private building: HostTunnel | undefined;
+  /** Bumped by every teardown: a connect that lands under another one was
+   * cancelled, and its tunnel must not stay up. */
+  private generation = 0;
   /** The extension's channel, from its hello. */
   private channel: ProductChannel | undefined;
 
@@ -195,6 +201,8 @@ export class HostSession {
       return;
     }
     this.connecting = true;
+    const generation = this.generation;
+    const cancelled = () => this.generation !== generation;
     let tunnel: HostTunnel | undefined;
     try {
       tunnel = await this.options.createTunnel(
@@ -209,6 +217,8 @@ export class HostSession {
           ...(request.device ? { device: request.device } : {}),
         },
       );
+      this.building = tunnel;
+      if (cancelled()) throw disconnectedWhileConnecting();
       const reported = await tunnel.connect({
         ...(request.selector ? { selector: request.selector } : {}),
         ...(request.entrySelector ? { entrySelector: request.entrySelector } : {}),
@@ -217,6 +227,8 @@ export class HostSession {
         // would show the country it chose while traffic left by another.
         pinPolicy: request.pinPolicy === 'prefer' ? 'prefer' : 'strict',
       });
+      // A disconnect, or the browser leaving, landed while it was built.
+      if (cancelled()) throw disconnectedWhileConnecting();
       const { socks5, http, username, password } = reported;
       if (!isCredential(username) || !isCredential(password)) {
         throw Object.assign(new Error('the tunnel reported no listener credentials'), {
@@ -243,24 +255,34 @@ export class HostSession {
       // Fail-closed: never leave a half-built tunnel running after an error.
       await tunnel?.shutdown().catch(() => undefined);
       this.state = 'disconnected';
-      this.fail(request.id, errorCode(error, 'tunnel'), errorMessage(error, 'connect failed'));
+      const failure = cancelled() ? disconnectedWhileConnecting() : error;
+      this.fail(request.id, errorCode(failure, 'tunnel'), errorMessage(failure, 'connect failed'));
     } finally {
+      this.building = undefined;
       this.connecting = false;
     }
   }
 
   private async teardown(): Promise<void> {
+    this.generation += 1;
     const tunnel = this.tunnel;
+    const building = this.building;
     this.tunnel = undefined;
     this.endpoints = undefined;
     this.exit = undefined;
     this.state = 'disconnected';
     if (tunnel) await tunnel.shutdown().catch(() => undefined);
+    // Ends the wait of a connect still building its tunnel, at once.
+    if (building) await building.shutdown().catch(() => undefined);
   }
 
   private fail(id: number, code: string, message: string): void {
     this.options.send({ id, ok: false, code, message });
   }
+}
+
+function disconnectedWhileConnecting(): Error {
+  return Object.assign(new Error('disconnected while connecting'), { code: 'tunnel' });
 }
 
 function errorCode(error: unknown, fallback = 'host'): string {
