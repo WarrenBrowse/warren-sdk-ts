@@ -296,7 +296,18 @@ export type WarrenProxyErrorCode =
   /** The device was revoked from another device of the account: disconnect and forget it. */
   | 'device_revoked'
   /** The account holds as many devices as it may: this install is issued nothing. */
-  | 'device_limit';
+  | 'device_limit'
+  /** A connect whose first session the exit refused for good, by cause (the
+   * engine's fatal verdicts): no redial helps. */
+  | 'not_authorized'
+  | 'banned'
+  | 'policy_refused'
+  | 'no_reachable_entry'
+  | 'clock_skew'
+  /** A connect whose first session did not come up within its bound: no exit
+   * answered, or the chosen location is withdrawn and nothing else took it. */
+  | 'exit_unreachable'
+  | 'location_unavailable';
 
 const NATIVE_CODES: readonly WarrenProxyErrorCode[] = [
   'identity',
@@ -308,6 +319,13 @@ const NATIVE_CODES: readonly WarrenProxyErrorCode[] = [
   'unsupported',
   'device_revoked',
   'device_limit',
+  'not_authorized',
+  'banned',
+  'policy_refused',
+  'no_reachable_entry',
+  'clock_skew',
+  'exit_unreachable',
+  'location_unavailable',
 ];
 
 /** Thrown when the native datapath addon is missing or a datapath call fails. */

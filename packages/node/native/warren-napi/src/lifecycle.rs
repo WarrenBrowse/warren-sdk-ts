@@ -57,6 +57,9 @@ pub enum FinishConnect<S, E, R> {
 /// - `connect()` after `shutdown()` is rejected.
 pub struct SessionSlot<S> {
     state: Mutex<SlotState<S>>,
+    /// Raised once by [`Self::shutdown`], for a connect still waiting on its
+    /// tunnel to stop waiting.
+    shut: tokio::sync::watch::Sender<bool>,
 }
 
 impl<S> SessionSlot<S> {
@@ -64,7 +67,17 @@ impl<S> SessionSlot<S> {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(SlotState::Idle),
+            shut: tokio::sync::watch::channel(false).0,
         }
+    }
+
+    /// Resolves once [`Self::shutdown`] has been called, at once if it
+    /// already was: a connect waiting for its tunnel's first session races
+    /// it, so a shutdown never waits out the connect's bound.
+    pub async fn shut_down(&self) {
+        let mut shut = self.shut.subscribe();
+        // The sender lives as long as the slot this borrows.
+        let _ = shut.wait_for(|shut| *shut).await;
     }
 
     /// Reserves the slot for a new connect attempt. On success the slot is
@@ -127,6 +140,7 @@ impl<S> SessionSlot<S> {
     /// [`Self::finish_connect`] for the `Connecting` race). Idempotent.
     pub async fn shutdown(&self) -> Option<S> {
         let mut guard = self.state.lock().await;
+        self.shut.send_replace(true);
         match std::mem::replace(&mut *guard, SlotState::ShutDown) {
             SlotState::Connected(session) => Some(session),
             SlotState::Idle | SlotState::Connecting | SlotState::ShutDown => None,
@@ -252,6 +266,29 @@ mod tests {
 
         // The slot stays terminal: no further connects.
         assert_eq!(slot.begin_connect().await, Err(BeginConnectError::ShutDown));
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_wakes_a_connect_waiting_on_it_and_any_later_one_at_once() {
+        let slot: std::sync::Arc<SessionSlot<FakeSession>> =
+            std::sync::Arc::new(SessionSlot::new());
+        slot.begin_connect().await.expect("starts");
+        let waiting = tokio::spawn({
+            let slot = std::sync::Arc::clone(&slot);
+            async move { slot.shut_down().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "nothing was shut down yet");
+
+        assert!(slot.shutdown().await.is_none());
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("the waiting connect hears the shutdown")
+            .expect("joined");
+        tokio::time::timeout(std::time::Duration::from_secs(1), slot.shut_down())
+            .await
+            .expect("a wait that starts after the shutdown ends at once");
     }
 
     #[tokio::test]

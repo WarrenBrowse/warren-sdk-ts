@@ -552,4 +552,32 @@ describe('ProxyTunnel device registration', () => {
       expect((err as WarrenProxyError).code).toBe(code);
     }
   });
+
+  it('types a connect whose first session the engine refused or never got', async () => {
+    for (const code of [
+      'not_authorized',
+      'banned',
+      'policy_refused',
+      'no_reachable_entry',
+      'clock_skew',
+      'exit_unreachable',
+      'location_unavailable',
+    ] as const) {
+      const native = new ScriptedNative(null);
+      native.connect = async () => {
+        throw new Error(`${code}: no first session`);
+      };
+      const tunnel = ProxyTunnel.create({
+        mnemonic: 'x',
+        apiBase: 'x',
+        serverPubkeyPin: 'x',
+        channel: 'beta',
+        nativeFactory: () => native,
+      });
+
+      const err = await tunnel.connect().catch((e: unknown) => e);
+
+      expect((err as WarrenProxyError).code, code).toBe(code);
+    }
+  });
 });

@@ -21,8 +21,8 @@ use warren_sdk::net::{ForwardedPort, MapProto, ProxyConfig};
 use warren_sdk::transport::{FatalCause, MultihopMetricsSnapshot};
 use warren_sdk::{
     BuildError, Circuit, ConnectionState, ExitPlace, FileGenerationStore, FileServerKeyStore,
-    PinState, ProxyHandle, SdkError, SupervisedForwardedPort, SupervisedProxyHandle, TunnelState,
-    WarrenClient,
+    FirstSessionError, PinState, ProxyHandle, SdkError, SupervisedForwardedPort,
+    SupervisedProxyHandle, TunnelState, WarrenClient,
 };
 
 use lifecycle::{BeginConnectError, FinishConnect, SessionSlot};
@@ -56,6 +56,52 @@ fn map_client_error(e: ClientError) -> napi::Error {
         e @ ClientError::DeviceRevoked { .. } => err("device_revoked", e),
         e @ ClientError::DeviceLimitReached => err("device_limit", e),
         other => err("api", other),
+    }
+}
+
+/// Maps a supervised datapath whose first session did not come up to the
+/// kind the extension's native host answers a connect with (the helper's
+/// codes, `packages/extension/native-host/src/engine.rs`): a refusal by its
+/// cause, a bound that passed by where the datapath stood. Fixed strings.
+fn map_first_session_error(e: &FirstSessionError) -> napi::Error {
+    match e {
+        FirstSessionError::Refused(cause) => match cause {
+            FatalCause::NotAuthorized => err(
+                "not_authorized",
+                "the exit refused the account: it has no active subscription",
+            ),
+            FatalCause::DeviceLimit => err(
+                "device_limit",
+                "the account already has as many devices as it may",
+            ),
+            FatalCause::Banned => err("banned", "the account is suspended"),
+            FatalCause::NoReachableEntry => err(
+                "no_reachable_entry",
+                "this network reaches none of the entry relays",
+            ),
+            FatalCause::ClockSkew => err(
+                "clock_skew",
+                "the device clock is too far from the exits' clock",
+            ),
+            // `PolicyRefused`, and a cause this build does not know yet: a
+            // refusal all the same, never a retry.
+            _ => err("policy_refused", "the exit refused the session"),
+        },
+        FirstSessionError::NotWithin {
+            within,
+            pin: PinState::PinnedLocationUnavailable,
+        } => err(
+            "location_unavailable",
+            format_args!(
+                "the chosen location is under maintenance and no other exit took the session within {} s",
+                within.as_secs()
+            ),
+        ),
+        FirstSessionError::NotWithin { within, .. } => err(
+            "exit_unreachable",
+            format_args!("no exit answered within {} s", within.as_secs()),
+        ),
+        _ => err("tunnel", "the tunnel stopped before its first session"),
     }
 }
 
@@ -601,6 +647,29 @@ impl ConnectedSession {
         }
         self.proxy.shutdown();
     }
+
+    /// Waits for the first session of a self-healing datapath, which dials in
+    /// the background, so a connect resolves once a request sent next is
+    /// carried, or rejects with why it cannot be. A `shutdown()` of `slot`
+    /// ends the wait at once. The one-shot datapath is up when it returns.
+    async fn first_session(self, slot: &SessionSlot<ConnectedSession>) -> napi::Result<Self> {
+        let settled = match &self.proxy {
+            ProxySession::Supervised(handle) => tokio::select! {
+                settled = handle.first_session(warren_sdk::FIRST_SESSION_WITHIN) => {
+                    settled.map_err(|e| map_first_session_error(&e))
+                }
+                () = slot.shut_down() => Err(err("tunnel", "shut down while connecting")),
+            },
+            ProxySession::Plain(_) => Ok(()),
+        };
+        match settled {
+            Ok(()) => Ok(self),
+            Err(e) => {
+                self.shutdown();
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The shape of this binding's JS surface, which the TS facade checks before it
@@ -833,7 +902,10 @@ impl WarrenProxy {
             Err(BeginConnectError::ShutDown) => return Err(err("tunnel", "client is shut down")),
         }
 
-        let result = self.build_session(options, state_fn).await;
+        let result = match self.build_session(options, state_fn).await {
+            Ok(session) => session.first_session(&self.slot).await,
+            Err(e) => Err(e),
+        };
 
         match self
             .slot
@@ -1434,6 +1506,55 @@ mod tests {
             Err(warren_sdk::api::TransportError::Connect(
                 "offline test transport".to_owned(),
             ))
+        }
+    }
+
+    #[test]
+    fn a_first_session_that_did_not_come_up_crosses_as_the_helpers_kinds() {
+        let within = std::time::Duration::from_secs(30);
+        let cases = [
+            (
+                FirstSessionError::Refused(FatalCause::NotAuthorized),
+                "not_authorized",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::DeviceLimit),
+                "device_limit",
+            ),
+            (FirstSessionError::Refused(FatalCause::Banned), "banned"),
+            (
+                FirstSessionError::Refused(FatalCause::PolicyRefused),
+                "policy_refused",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::NoReachableEntry),
+                "no_reachable_entry",
+            ),
+            (
+                FirstSessionError::Refused(FatalCause::ClockSkew),
+                "clock_skew",
+            ),
+            (
+                FirstSessionError::NotWithin {
+                    within,
+                    pin: PinState::Connecting,
+                },
+                "exit_unreachable",
+            ),
+            (
+                FirstSessionError::NotWithin {
+                    within,
+                    pin: PinState::PinnedLocationUnavailable,
+                },
+                "location_unavailable",
+            ),
+            (FirstSessionError::Stopped, "tunnel"),
+        ];
+        for (error, kind) in cases {
+            let reason = map_first_session_error(&error).reason;
+            let (got, message) = reason.split_once(": ").expect("kind: message");
+            assert_eq!(got, kind, "{error:?}");
+            assert!(!message.is_empty(), "{error:?} says why");
         }
     }
 
