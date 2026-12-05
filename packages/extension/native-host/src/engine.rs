@@ -16,8 +16,8 @@ use warren_sdk::net::ProxyConfig;
 use warren_sdk::product::{self, Channel};
 use warren_sdk::{
     Circuit, ConnectionState, ExitPin, ExitPlace, FileGenerationStore, FileServerKeyStore,
-    FirstSessionError, PinPolicy, PinState, ProxyListeners, SdkError, SupervisedProxyHandle,
-    WarrenClient, WarrenClientBuilder,
+    FirstSessionError, PinPolicy, PinState, ProxyListeners, SdkError, SessionAdmission,
+    SupervisedProxyHandle, WarrenClient, WarrenClientBuilder,
 };
 use zeroize::Zeroizing;
 
@@ -380,6 +380,18 @@ pub struct EngineBackend {
     state_root: PathBuf,
 }
 
+/// The SDK client every tunnel of the helper is built from: `identity`, and
+/// the admission the helper's sessions are set up with.
+pub(crate) fn client_builder(identity: WarrenIdentity) -> WarrenClientBuilder {
+    // Anonymous tokens only: with none (no subscription, the device limit,
+    // a clock the issuer refused, an API unreachable at mint time) no setup
+    // is sent, since the wallet-signed request names the account to the
+    // exit. The backends retired that path on 2026-10-14.
+    WarrenClient::builder()
+        .identity(identity)
+        .session_admission(SessionAdmission::TokensOnly)
+}
+
 impl EngineBackend {
     /// A backend persisting its floors under `state_root`.
     #[must_use]
@@ -411,9 +423,7 @@ impl EngineBackend {
         let multihop =
             FileGenerationStore::new(dir.join("multihop_generation")).map_err(unusable)?;
         let server_key = FileServerKeyStore::new(dir.join("server_key")).map_err(unusable)?;
-        let mut builder = WarrenClient::builder()
-            .identity(identity)
-            .api_base(endpoint.api_base);
+        let mut builder = client_builder(identity).api_base(endpoint.api_base);
         for key in endpoint.server_pins {
             builder = builder.server_pubkey_pin(key);
         }
@@ -732,6 +742,57 @@ mod tests {
     use warren_sdk::api::{HttpRequest, HttpResponse, TransportError};
 
     use super::*;
+
+    /// The helper's client with no session token (no subscription, the
+    /// device limit, a clock the issuer refused, an API unreachable at mint
+    /// time) dials an exit: the exit must never read a setup that names the
+    /// wallet. The fake exit publishes no ML-KEM key, so this client's floor
+    /// is the classical seal, or nothing would be dialled at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_with_no_token_sends_no_setup_naming_the_wallet() {
+        let (addr, keys, exit) = warren_test_support::spawn_token_multihop_exit(
+            ed25519_dalek::SigningKey::from_bytes(&[0x71; 32]),
+        )
+        .await;
+        let target = VerifiedExit {
+            exit_id: keys.exit_id,
+            exit_ed25519_pubkey: keys.ed25519_pubkey,
+            exit_x25519_multihop_pubkey: keys.x25519_pubkey,
+            endpoint: addr,
+            endpoint_v6: None,
+            country: "ZZ".to_owned(),
+            asn: 0,
+            city: "Test".to_owned(),
+            weight: 100,
+            dns_disabled: false,
+            cover_domain: None,
+            tcp_fallback: false,
+            edge_cert_sha256: None,
+            exit_mlkem768_pubkey: None,
+        };
+        let (identity, _phrase) = WarrenIdentity::generate();
+        let client = client_builder(identity)
+            .api_base("https://api.invalid")
+            .allow_any_server_key()
+            .min_suite(warren_sdk::KemSuite::Dhkem)
+            .build()
+            .expect("the client builds");
+
+        let dialled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.connect_multihop(&target),
+        )
+        .await;
+
+        assert!(!matches!(dialled, Ok(Ok(_))), "no session without a token");
+        let seen = exit.seen();
+        assert!(
+            !seen
+                .iter()
+                .any(|s| matches!(s, warren_test_support::SeenSetup::Wallet { .. })),
+            "the exit read a setup naming the wallet: {seen:?}"
+        );
+    }
 
     #[test]
     fn the_sdks_pin_states_read_as_the_wire_names_them() {

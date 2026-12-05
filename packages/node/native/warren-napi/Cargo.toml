@@ -19,6 +19,13 @@ hex = "0.4"
 # override described in ../README.md.
 warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "470cc9d5fade5568a0751ec4e32217402dbba0a4" }
 
+[dev-dependencies]
+# The SDK's fake exits, which record every setup request they read, from the
+# warren-sdk-rs checkout at the pin (the sibling CI checks out).
+warren-test-support = { path = "../../../../../warren-sdk-rs/crates/warren-test-support" }
+ed25519-dalek = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
 [build-dependencies]
 napi-build = "2"
 # Reads a bench build's configuration (build.rs); unused otherwise.

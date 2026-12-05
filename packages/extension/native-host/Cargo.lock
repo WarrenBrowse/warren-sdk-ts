@@ -3025,6 +3025,7 @@ dependencies = [
 name = "warren-native-host"
 version = "0.1.11"
 dependencies = [
+ "ed25519-dalek",
  "futures-util",
  "hex",
  "serde",
@@ -3033,6 +3034,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "warren-sdk",
+ "warren-test-support",
  "zeroize",
 ]
 
@@ -3150,6 +3152,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "warren-test-support"
+version = "0.0.1"
+dependencies = [
+ "chacha20poly1305",
+ "data-encoding",
+ "ed25519-dalek",
+ "hex",
+ "hpke",
+ "rand 0.10.4",
+ "rand_core 0.9.5",
+ "serde_json",
+ "smoltcp",
+ "tokio",
+ "warren-api",
+ "warren-contract",
+ "warren-quinn",
+ "warren-transport",
+ "warren-wire",
+ "warrenguard-config",
+ "warrenguard-multihop",
+ "warrenguard-natpmp-server",
+ "warrenguard-token",
+]
+
+[[package]]
 name = "warren-transport"
 version = "0.0.1"
 dependencies = [
@@ -3264,6 +3291,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "warrenguard-natpmp-server"
+version = "0.1.0"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=8ed9494b714a44ff3eb5f220ec120fd82a9d4538#8ed9494b714a44ff3eb5f220ec120fd82a9d4538"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+ "rand 0.10.4",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "warrenguard-config",
+ "warrenguard-natpmp-protocol",
+ "warrenguard-systool",
+]
+
+[[package]]
 name = "warrenguard-pump"
 version = "0.1.0"
 dependencies = [
@@ -3302,6 +3345,15 @@ name = "warrenguard-suite"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "warrenguard-systool"
+version = "0.1.0"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=8ed9494b714a44ff3eb5f220ec120fd82a9d4538#8ed9494b714a44ff3eb5f220ec120fd82a9d4538"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

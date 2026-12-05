@@ -765,8 +765,7 @@ impl WarrenProxy {
         let address = identity.address();
         let options = options.unwrap_or_default();
 
-        let mut builder = WarrenClient::builder()
-            .identity(identity)
+        let mut builder = client_builder(identity)
             .api_base(api_base)
             .server_pubkey_pin(server_pubkey_pin);
         if let Some(hosts) = options.alternative_hosts {
@@ -1488,9 +1487,72 @@ fn query_pin(query: &ExitQuery) -> Option<warren_sdk::ExitPin> {
         })
 }
 
+/// The SDK client every proxy of the addon is built from: `identity`, and
+/// the admission its sessions are set up with.
+fn client_builder(identity: WarrenIdentity) -> warren_sdk::WarrenClientBuilder {
+    // Anonymous tokens only: with none (no subscription, the device limit,
+    // a clock the issuer refused, an API unreachable at mint time) no setup
+    // is sent, since the wallet-signed request names the account to the
+    // exit. The backends retired that path on 2026-10-14.
+    WarrenClient::builder()
+        .identity(identity)
+        .session_admission(warren_sdk::SessionAdmission::TokensOnly)
+}
+
 #[cfg(test)]
 mod tests {
     use warren_sdk::discovery::VerifiedEntry;
+
+    /// A proxy with no session token (no subscription, the device limit, a
+    /// clock the issuer refused, an API unreachable at mint time) dials an
+    /// exit: the exit must never read a setup that names the wallet. The fake
+    /// exit publishes no ML-KEM key, so this client's floor is the classical
+    /// seal, or nothing would be dialled at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_with_no_token_sends_no_setup_naming_the_wallet() {
+        let (addr, keys, exit) = warren_test_support::spawn_token_multihop_exit(
+            ed25519_dalek::SigningKey::from_bytes(&[0x72; 32]),
+        )
+        .await;
+        let target = VerifiedExit {
+            exit_id: keys.exit_id,
+            exit_ed25519_pubkey: keys.ed25519_pubkey,
+            exit_x25519_multihop_pubkey: keys.x25519_pubkey,
+            endpoint: addr,
+            endpoint_v6: None,
+            country: "ZZ".to_owned(),
+            asn: 0,
+            city: "Test".to_owned(),
+            weight: 100,
+            dns_disabled: false,
+            cover_domain: None,
+            tcp_fallback: false,
+            edge_cert_sha256: None,
+            exit_mlkem768_pubkey: None,
+        };
+        let (identity, _phrase) = WarrenIdentity::generate();
+        let client = client_builder(identity)
+            .api_base("https://api.invalid")
+            .allow_any_server_key()
+            .min_suite(warren_sdk::KemSuite::Dhkem)
+            .build()
+            .expect("the client builds");
+
+        let dialled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.connect_multihop(&target),
+        )
+        .await;
+
+        assert!(!matches!(dialled, Ok(Ok(_))), "no session without a token");
+        let seen = exit.seen();
+        assert!(
+            !seen
+                .iter()
+                .any(|s| matches!(s, warren_test_support::SeenSetup::Wallet { .. })),
+            "the exit read a setup naming the wallet: {seen:?}"
+        );
+    }
 
     use super::*;
 
