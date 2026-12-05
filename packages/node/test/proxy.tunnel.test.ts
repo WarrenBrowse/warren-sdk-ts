@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MULTIHOP_ROOT_PUBKEYS_HEX } from '@warrenbrowse/sdk-core';
+import { MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL } from '@warrenbrowse/sdk-core';
 import { describe, expect, it } from 'vitest';
 import {
   NATIVE_BINDING_ABI,
@@ -33,6 +33,7 @@ function vectorTunnel(): ProxyTunnel {
     mnemonic: VECTOR_MNEMONIC,
     apiBase: 'https://api.warrenbrowse.com',
     serverPubkeyPin: '00'.repeat(32),
+    channel: 'beta',
   });
 }
 
@@ -48,7 +49,12 @@ describe('ProxyTunnel facade', () => {
   it.skipIf(!available)('maps a native identity error to a typed code', () => {
     const err = (() => {
       try {
-        ProxyTunnel.create({ mnemonic: 'not a mnemonic', apiBase: 'x', serverPubkeyPin: 'x' });
+        ProxyTunnel.create({
+          mnemonic: 'not a mnemonic',
+          apiBase: 'x',
+          serverPubkeyPin: 'x',
+          channel: 'beta',
+        });
       } catch (e) {
         return e;
       }
@@ -65,6 +71,7 @@ describe('ProxyTunnel facade', () => {
       mnemonic: VECTOR_MNEMONIC,
       apiBase: 'https://api.warrenbrowse.com',
       serverPubkeyPin: '00'.repeat(32),
+      channel: 'beta',
       stateDir,
       device: { appVersion: '0.0.0' },
     });
@@ -84,6 +91,7 @@ describe('ProxyTunnel facade', () => {
           mnemonic: VECTOR_MNEMONIC,
           apiBase: 'https://api.warrenbrowse.com',
           serverPubkeyPin: '00'.repeat(32),
+          channel: 'beta',
           device: {
             appVersion: '0.0.0',
             platform: 'other' as never,
@@ -111,7 +119,12 @@ describe('ProxyTunnel facade', () => {
     () => {
       const err = (() => {
         try {
-          ProxyTunnel.create({ mnemonic: 'x', apiBase: 'x', serverPubkeyPin: 'x' });
+          ProxyTunnel.create({
+            mnemonic: 'x',
+            apiBase: 'x',
+            serverPubkeyPin: 'x',
+            channel: 'beta',
+          });
         } catch (e) {
           return e;
         }
@@ -173,6 +186,7 @@ describe('ProxyTunnel trust anchors and pin policy', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'aa'.repeat(32),
+      channel: 'beta',
       ...options,
       nativeFactory: (opts, serverPubkeyPin) => {
         native = opts;
@@ -183,8 +197,16 @@ describe('ProxyTunnel trust anchors and pin policy', () => {
     return { native: native as NativeProxyOptions | null, pin };
   }
 
-  it('pins the product directory root unless the caller names roots or allows any', () => {
-    expect(handed({}).native?.multihopRootPinsHex).toEqual([...MULTIHOP_ROOT_PUBKEYS_HEX]);
+  it('refuses a tunnel whose channel has no root to pin, unless roots are named or any allowed', () => {
+    expect(() => handed({ channel: 'prod' })).toThrow(/prod multi-hop root is not provisioned/);
+    expect(handed({ channel: 'prod', multihopRootPinHex: 'bb'.repeat(32) }).native).toBeTruthy();
+    expect(handed({ channel: 'prod', allowAnyMultihopRoot: true }).native).toBeTruthy();
+  });
+
+  it('pins the channel directory root unless the caller names roots or allows any', () => {
+    expect(handed({ channel: 'beta' }).native?.multihopRootPinsHex).toEqual([
+      ...MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta,
+    ]);
     expect(handed({ multihopRootPinHex: 'bb'.repeat(32) }).native?.multihopRootPinsHex).toEqual([
       'bb'.repeat(32),
     ]);
@@ -205,6 +227,7 @@ describe('ProxyTunnel trust anchors and pin policy', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       nativeFactory: () =>
         Object.assign(new ScriptedNative(null), {
           connect: async (options: unknown) => {
@@ -224,6 +247,7 @@ describe('ProxyTunnel pin surface', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       nativeFactory: () => Object.assign(new ScriptedNative(null), native),
     });
   }
@@ -264,6 +288,7 @@ describe('ProxyTunnel fatal-cause surface (A4)', () => {
         mnemonic: 'x',
         apiBase: 'x',
         serverPubkeyPin: 'x',
+        channel: 'beta',
         nativeFactory: () => new ScriptedNative(cause),
       });
       expect(await tunnel.fatalCause()).toBe(cause);
@@ -281,6 +306,7 @@ describe('ProxyTunnel fatal-cause surface (A4)', () => {
         mnemonic: 'x',
         apiBase: 'x',
         serverPubkeyPin: 'x',
+        channel: 'beta',
         nativeFactory: () => native,
         onState: (s) => {
           states.push(s);
@@ -305,6 +331,7 @@ function tunnelReporting(reported: NativeProxyEndpoints): ProxyTunnel {
     mnemonic: 'x',
     apiBase: 'x',
     serverPubkeyPin: 'x',
+    channel: 'beta',
     nativeFactory: () => native,
   });
 }
@@ -348,6 +375,7 @@ describe('ProxyTunnel egress-proof surface', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       nativeFactory: () => new ScriptedNative(null),
     });
     await expect(tunnel.verifyEgress()).resolves.toBeUndefined();
@@ -361,6 +389,7 @@ describe('ProxyTunnel egress-proof surface', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       nativeFactory: () =>
         new ScriptedNative(null, 'egress: egress not proven after 18 probe attempts'),
     });
@@ -425,6 +454,7 @@ describe('ProxyTunnel device registration', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       ...options,
       nativeFactory: (native) => {
         seen = native;
@@ -480,6 +510,7 @@ describe('ProxyTunnel device registration', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       nativeFactory: () => native,
     });
 
@@ -494,6 +525,7 @@ describe('ProxyTunnel device registration', () => {
       mnemonic: 'x',
       apiBase: 'x',
       serverPubkeyPin: 'x',
+      channel: 'beta',
       nativeFactory: () => new ScriptedNative(null),
     });
 
@@ -511,6 +543,7 @@ describe('ProxyTunnel device registration', () => {
         mnemonic: 'x',
         apiBase: 'x',
         serverPubkeyPin: 'x',
+        channel: 'beta',
         nativeFactory: () => native,
       });
 

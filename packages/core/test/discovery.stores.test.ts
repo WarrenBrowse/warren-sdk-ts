@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { pinsOrProduct } from '../src/discovery/verify.js';
 import {
   InMemoryGenerationStore,
   InMemoryServerKeyStore,
-  MULTIHOP_ROOT_PUBKEYS_HEX,
-  SERVER_PUBKEYS_HEX,
   type WarrenDirectoryError,
   type WarrenDiscoveryError,
   acceptMultihopDirectory,
@@ -155,15 +154,10 @@ describe('the product keys pinned by default', () => {
   const parsed = JSON.parse(listJson);
   const dirParsed = JSON.parse(directoryJson);
 
-  it('pins the signing key and directory root of warren-contract', () => {
-    // warren-contract product.rs SERVER_PUBKEY_HEX and MULTIHOP_ROOT_PUBKEY_HEX,
-    // the keys the desktop daemon and the helper pin for every channel.
-    expect(SERVER_PUBKEYS_HEX).toEqual([
-      '4c2c9253c426ae4db4cc88703f9ac802a020420c7fea6479c87af530ada72c3e',
-    ]);
-    expect(MULTIHOP_ROOT_PUBKEYS_HEX).toEqual([
-      '33cd9279ad06d1ee884235e763b876fa70598094944bdcfb82375bd9aaa67b08',
-    ]);
+  it('keeps an unprovisioned product set a set that matches nothing', () => {
+    // Read as "no pin" (undefined), an empty set would accept any signer.
+    expect(pinsOrProduct(undefined, [], {})).toEqual([]);
+    expect(pinsOrProduct([], [], {})).toEqual([]);
   });
 
   it('rejects a relay list signed by any other key', () => {

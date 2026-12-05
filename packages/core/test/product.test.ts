@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   API_BASE_URL_BY_CHANNEL,
+  MULTIHOP_ROOT_PUBKEYS_HEX,
+  MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL,
+  SERVER_PUBKEYS_HEX,
+  SERVER_PUBKEYS_HEX_BY_CHANNEL,
+  UnprovisionedAnchorError,
   apiBaseUrl,
+  multihopRootPubkeysFor,
   productChannel,
   resolveProductChannel,
+  serverPubkeysFor,
 } from '../src/product.js';
 
 describe('release channel anchors', () => {
@@ -38,5 +45,30 @@ describe('release channel anchors', () => {
   it('exposes the compiled anchor of the selected channel', () => {
     expect(apiBaseUrl).toBe(API_BASE_URL_BY_CHANNEL[productChannel]);
     expect(productChannel).toBe(resolveProductChannel(process.env.WARREN_PRODUCT_ENV));
+  });
+});
+
+describe('trust anchors per channel', () => {
+  it('pins the beta keys of warren-contract for beta, and none for prod', () => {
+    expect(SERVER_PUBKEYS_HEX_BY_CHANNEL.beta).toEqual([
+      '4c2c9253c426ae4db4cc88703f9ac802a020420c7fea6479c87af530ada72c3e',
+    ]);
+    expect(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta).toEqual([
+      '33cd9279ad06d1ee884235e763b876fa70598094944bdcfb82375bd9aaa67b08',
+    ]);
+    expect(SERVER_PUBKEYS_HEX_BY_CHANNEL.prod).toEqual([]);
+    expect(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.prod).toEqual([]);
+  });
+
+  it('exposes the sets of the selected channel', () => {
+    expect(SERVER_PUBKEYS_HEX).toBe(SERVER_PUBKEYS_HEX_BY_CHANNEL[productChannel]);
+    expect(MULTIHOP_ROOT_PUBKEYS_HEX).toBe(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL[productChannel]);
+  });
+
+  it('refuses to name keys for a channel the contract has not provisioned', () => {
+    expect(() => serverPubkeysFor('prod')).toThrow(UnprovisionedAnchorError);
+    expect(() => multihopRootPubkeysFor('prod')).toThrow(/prod multi-hop root/);
+    expect(serverPubkeysFor('beta')).toBe(SERVER_PUBKEYS_HEX_BY_CHANNEL.beta);
+    expect(multihopRootPubkeysFor('beta')).toBe(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta);
   });
 });

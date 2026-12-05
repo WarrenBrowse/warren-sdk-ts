@@ -2,7 +2,13 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MULTIHOP_ROOT_PUBKEYS_HEX, type RegistrablePlatform } from '@warrenbrowse/sdk-core';
+import {
+  type ProductChannel,
+  type RegistrablePlatform,
+  UnprovisionedAnchorError,
+  multihopRootPubkeysFor,
+  productChannel,
+} from '@warrenbrowse/sdk-core';
 import { defaultDeviceIdentityPath, nodeDevicePlatform } from '../device-store.js';
 
 /** Tunnel lifecycle states reported by {@link ProxyTunnelOptions.onState}. */
@@ -28,8 +34,12 @@ export interface ProxyTunnelOptions {
   /** Offline multihop-directory ROOT Ed25519 pubkey pin (64-char hex). */
   multihopRootPinHex?: string;
   /** More roots the operational certificate may chain to (a rotation). With
-   * no root named, the product's ({@link MULTIHOP_ROOT_PUBKEYS_HEX}). */
+   * no root named, the roots of {@link ProxyTunnelOptions.channel}. */
   multihopRootPinsHex?: readonly string[];
+  /** The channel whose roots are pinned when none is named; this build's by
+   * default. A channel the contract has not provisioned pins nothing, so the
+   * tunnel is refused rather than left to trust the first root it meets. */
+  channel?: ProductChannel;
   /** Trusts whatever root the directory's operational certificate names
    * when none is pinned: a test or a private deployment only. */
   allowAnyMultihopRoot?: boolean;
@@ -390,6 +400,7 @@ function nativeProxyOptions(
     multihopRootPinsHex,
     allowAnyMultihopRoot,
     alternativeHosts,
+    channel,
     ...knobs
   } = options;
   const native: NativeProxyOptions = { ...knobs };
@@ -398,11 +409,12 @@ function nativeProxyOptions(
     ...(multihopRootPinHex ? [multihopRootPinHex] : []),
     ...(multihopRootPinsHex ?? []),
   ];
-  // The directory's operational certificate chains to the product's offline
-  // root unless the caller names its own or explicitly trusts any.
+  // The directory's operational certificate chains to the channel's offline
+  // roots unless the caller names its own or explicitly trusts any.
   if (roots.length > 0) native.multihopRootPinsHex = roots;
-  else if (!allowAnyMultihopRoot) native.multihopRootPinsHex = [...MULTIHOP_ROOT_PUBKEYS_HEX];
-  else native.allowAnyMultihopRoot = true;
+  else if (!allowAnyMultihopRoot) {
+    native.multihopRootPinsHex = [...multihopRootPubkeysFor(channel ?? productChannel)];
+  } else native.allowAnyMultihopRoot = true;
   if (moreServerPins.length > 0) native.serverPubkeyPins = [...moreServerPins];
   if (device) {
     native.device = {
@@ -550,7 +562,15 @@ export class ProxyTunnel {
     if (firstPin === undefined) {
       throw new WarrenProxyError('config', 'no server pubkey pin');
     }
-    const nativeOptions = nativeProxyOptions(knobs, morePins);
+    let nativeOptions: NativeProxyOptions | null;
+    try {
+      nativeOptions = nativeProxyOptions(knobs, morePins);
+    } catch (cause) {
+      if (cause instanceof UnprovisionedAnchorError) {
+        throw new WarrenProxyError('config', cause.message, { cause });
+      }
+      throw cause;
+    }
     let native: NativeWarrenProxy;
     if (nativeFactory) {
       try {

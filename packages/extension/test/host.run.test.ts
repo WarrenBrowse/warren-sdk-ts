@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  MULTIHOP_ROOT_PUBKEYS_HEX,
-  SERVER_PUBKEYS_HEX,
+  MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL,
+  SERVER_PUBKEYS_HEX_BY_CHANNEL,
+  UnprovisionedAnchorError,
   parseDeviceIdentity,
 } from '@warrenbrowse/sdk-core';
 import type {
@@ -16,7 +17,15 @@ import type {
 import { describe, expect, it } from 'vitest';
 import { hostTunnelFactory, resolveServerPins } from '../src/host/run.js';
 import { HostSession } from '../src/host/session.js';
-import type { HostMessage } from '../src/protocol.js';
+import { EXTENSION_PROTOCOL_VERSION, type HostMessage } from '../src/protocol.js';
+
+/** The beta extension's hello: the host pins the keys of the channel it names. */
+const BETA_HELLO = {
+  id: 0,
+  type: 'hello',
+  protocol: EXTENSION_PROTOCOL_VERSION,
+  channel: 'beta',
+} as const;
 
 /** The native addon at its boundary: its connect reports `reported`. */
 class ReportingNative implements NativeWarrenProxy {
@@ -51,6 +60,8 @@ async function hostOver(reported: NativeProxyEndpoints): Promise<HostMessage[]> 
     ),
     send: (message) => sent.push(message),
   });
+  await session.handle(BETA_HELLO);
+  sent.length = 0;
   await session.handle({ id: 1, type: 'connect', mnemonic: 'test mnemonic' });
   await session.handle({ id: 2, type: 'status' });
   return sent;
@@ -69,6 +80,7 @@ describe('the Node host tunnel factory', () => {
     });
     const device = { id: 'AAECAwQFBgcICQoLDA0ODw', name: 'calm heron', appVersion: '0.1.8' };
 
+    await session.handle(BETA_HELLO);
     await session.handle({ id: 1, type: 'connect', mnemonic: 'test mnemonic', device });
 
     const identityPath = join(stateDir, 'devices', 'AAECAwQFBgcICQoLDA0ODw.json');
@@ -91,12 +103,13 @@ describe('the Node host tunnel factory', () => {
       send: () => undefined,
     });
 
+    await session.handle(BETA_HELLO);
     await session.handle({ id: 1, type: 'connect', mnemonic: 'test mnemonic' });
 
     expect(handed).not.toHaveProperty('device');
   });
 
-  it('pins the product directory root and every product server key when none is configured', async () => {
+  it('pins the directory root and every server key of the channel the extension names', async () => {
     let handed: NativeProxyOptions | null = null;
     let pin: string | undefined;
     const session = new HostSession({
@@ -108,11 +121,14 @@ describe('the Node host tunnel factory', () => {
       send: () => undefined,
     });
 
+    await session.handle(BETA_HELLO);
     await session.handle({ id: 1, type: 'connect', mnemonic: 'test mnemonic' });
 
-    expect(handed).toMatchObject({ multihopRootPinsHex: [...MULTIHOP_ROOT_PUBKEYS_HEX] });
+    expect(handed).toMatchObject({
+      multihopRootPinsHex: [...MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta],
+    });
     expect([pin, ...((handed as NativeProxyOptions | null)?.serverPubkeyPins ?? [])]).toEqual([
-      ...SERVER_PUBKEYS_HEX,
+      ...SERVER_PUBKEYS_HEX_BY_CHANNEL.beta,
     ]);
   });
 
@@ -132,11 +148,17 @@ describe('the Node host tunnel factory', () => {
 });
 
 describe('the Node host server pin', () => {
-  it('pins every product key when none is configured, without trusting the first signer', () => {
-    expect(resolveServerPins({})).toEqual([...SERVER_PUBKEYS_HEX]);
+  it('pins every key of the channel when none is configured, without trusting the first signer', () => {
+    expect(resolveServerPins({}, 'beta')).toEqual([...SERVER_PUBKEYS_HEX_BY_CHANNEL.beta]);
+  });
+
+  it('refuses a channel with no key to pin rather than borrow another', () => {
+    expect(() => resolveServerPins({}, 'prod')).toThrow(UnprovisionedAnchorError);
   });
 
   it('keeps a configured pin', () => {
-    expect(resolveServerPins({ serverPubkeyPin: 'ab'.repeat(32) })).toEqual(['ab'.repeat(32)]);
+    expect(resolveServerPins({ serverPubkeyPin: 'ab'.repeat(32) }, 'prod')).toEqual([
+      'ab'.repeat(32),
+    ]);
   });
 });

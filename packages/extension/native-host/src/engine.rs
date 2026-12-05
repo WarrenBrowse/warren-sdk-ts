@@ -342,6 +342,13 @@ impl EngineBackend {
         identity: WarrenIdentity,
         channel: Channel,
     ) -> Result<WarrenClientBuilder, HostError> {
+        // The product's API and keys, or a bench build's in their place.
+        let endpoint = crate::bench::endpoint(channel).map_err(|_| {
+            HostError::new(
+                ErrorCode::Config,
+                "this helper pins no server key for the extension's channel",
+            )
+        })?;
         let dir = self.state_root.join(channel.name());
         let unusable = |_| {
             HostError::new(
@@ -354,8 +361,6 @@ impl EngineBackend {
         let multihop =
             FileGenerationStore::new(dir.join("multihop_generation")).map_err(unusable)?;
         let server_key = FileServerKeyStore::new(dir.join("server_key")).map_err(unusable)?;
-        // The product's API and keys, or a bench build's in their place.
-        let endpoint = crate::bench::endpoint(channel);
         let mut builder = WarrenClient::builder()
             .identity(identity)
             .api_base(endpoint.api_base);
@@ -1133,7 +1138,10 @@ mod tests {
             .create_tunnel(
                 Zeroizing::new(phrase),
                 Arc::new(|_| {}),
-                TunnelInit::default(),
+                TunnelInit {
+                    channel: Some(Channel::Beta),
+                    ..TunnelInit::default()
+                },
             )
             .await
             .map_err(|e| e.message)
@@ -1168,22 +1176,43 @@ mod tests {
         let (identity, phrase) = WarrenIdentity::generate();
         drop(identity);
         let sink: StateSink = Arc::new(|_| {});
-        for channel in [Channel::Beta, Channel::Prod] {
-            let init = TunnelInit {
-                channel: Some(channel),
-                ..TunnelInit::default()
-            };
-            backend
-                .create_tunnel(Zeroizing::new(phrase.clone()), Arc::clone(&sink), init)
-                .await
-                .map(|_| ())
-                .expect("a tunnel builds offline");
-            assert!(
-                dir.path().join(channel.name()).is_dir(),
-                "{}",
-                channel.name()
-            );
-        }
+        let init = |channel| TunnelInit {
+            channel: Some(channel),
+            ..TunnelInit::default()
+        };
+        backend
+            .create_tunnel(
+                Zeroizing::new(phrase.clone()),
+                Arc::clone(&sink),
+                init(Channel::Beta),
+            )
+            .await
+            .map(|_| ())
+            .expect("a tunnel builds offline");
+        assert!(dir.path().join(Channel::Beta.name()).is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_channel_with_no_key_to_pin_opens_no_tunnel_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = EngineBackend::new(dir.path().to_path_buf());
+        let (_identity, phrase) = WarrenIdentity::generate();
+
+        let refused = backend
+            .create_tunnel(
+                Zeroizing::new(phrase),
+                Arc::new(|_| {}),
+                TunnelInit {
+                    channel: Some(Channel::Prod),
+                    ..TunnelInit::default()
+                },
+            )
+            .await
+            .err()
+            .expect("prod has no key in the contract's table");
+
+        assert_eq!(refused.code, ErrorCode::Config);
+        assert!(!dir.path().join(Channel::Prod.name()).exists());
     }
 }
 
@@ -1191,16 +1220,20 @@ mod tests {
 mod product_pin_tests {
     use warren_sdk::product;
 
-    /// The 64-hex keys quoted in `export const <name>` of the TypeScript
-    /// core's product anchors.
-    fn ts_key_set(name: &str) -> Vec<String> {
+    /// The 64-hex keys quoted in the `channel` entry of
+    /// `export const <name>` in the TypeScript core's product anchors.
+    fn ts_key_set(name: &str, channel: &str) -> Vec<String> {
         let source = include_str!("../../../core/src/product.ts");
         let start = source
             .find(&format!("export const {name}"))
             .unwrap_or_else(|| panic!("{name} is declared in product.ts"));
-        let block = &source[start..];
-        let block = &block[..block.find("]);").expect("the set closes")];
-        block
+        let table = &source[start..];
+        let table = &table[..table.find("});").expect("the table closes")];
+        let entry = &table[table
+            .find(&format!("{channel}: Object.freeze(["))
+            .unwrap_or_else(|| panic!("{name} has a {channel} entry"))..];
+        let entry = &entry[..entry.find("])").expect("the set closes")];
+        entry
             .split('\'')
             .filter(|part| part.len() == 64 && part.chars().all(|c| c.is_ascii_hexdigit()))
             .map(str::to_owned)
@@ -1213,32 +1246,27 @@ mod product_pin_tests {
 
     #[test]
     fn the_typescript_core_pins_the_contracts_keys_for_every_channel_it_ships() {
-        // The extension verifies the list and the directory in TypeScript
-        // with one set for both of its channels, prod and beta. Each must be
-        // the contract's per-environment table where that environment is
-        // provisioned; where it is not (prod today, which must refuse rather
-        // than borrow), the set is the legacy constant the helper and the
-        // desktop pin. Provisioning a prod key in the contract then fails
-        // here until the TypeScript set follows it.
-        let server = ts_key_set("SERVER_PUBKEYS_HEX");
-        let roots = ts_key_set("MULTIHOP_ROOT_PUBKEYS_HEX");
-        for env in [product::Environment::Prod, product::Environment::Beta] {
-            match env.server_pubkeys_hex() {
-                Ok(keys) => assert_eq!(server, owned(keys), "{env:?} server keys"),
-                Err(_) => assert_eq!(
-                    server,
-                    vec![product::SERVER_PUBKEY_HEX.to_owned()],
-                    "{env:?} unprovisioned: the legacy server key"
-                ),
-            }
-            match env.multihop_root_pubkeys_hex() {
-                Ok(keys) => assert_eq!(roots, owned(keys), "{env:?} roots"),
-                Err(_) => assert_eq!(
-                    roots,
-                    vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()],
-                    "{env:?} unprovisioned: the legacy root"
-                ),
-            }
+        // The extension verifies the list and the directory in TypeScript.
+        // Each channel's set must be the contract's per-environment table,
+        // and empty where the table has none (prod today), which refuses
+        // rather than borrows: provisioning a prod key in the contract then
+        // fails here until the TypeScript set follows it.
+        for (channel, env) in [
+            ("prod", product::Environment::Prod),
+            ("beta", product::Environment::Beta),
+        ] {
+            let server = ts_key_set("SERVER_PUBKEYS_HEX_BY_CHANNEL", channel);
+            let roots = ts_key_set("MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL", channel);
+            assert_eq!(
+                server,
+                owned(env.server_pubkeys_hex().unwrap_or(&[])),
+                "{env:?} server keys"
+            );
+            assert_eq!(
+                roots,
+                owned(env.multihop_root_pubkeys_hex().unwrap_or(&[])),
+                "{env:?} roots"
+            );
         }
     }
 }

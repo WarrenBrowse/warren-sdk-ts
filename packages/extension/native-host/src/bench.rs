@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use warren_sdk::product::Channel;
+use warren_sdk::product::{Channel, UnprovisionedAnchor};
 
 /// Whether this is a bench build.
 pub const IS_BENCH: bool = cfg!(feature = "bench");
@@ -27,27 +27,33 @@ pub struct Endpoint {
     pub root_pins: Vec<String>,
 }
 
-/// The endpoint for `channel`: the product's, or in a bench build the bench's
-/// for every channel, the product's keys replaced rather than joined.
-#[must_use]
-pub fn endpoint(channel: Channel) -> Endpoint {
+/// The endpoint for `channel`: the product's, with the channel's key sets
+/// from the contract's table, or in a bench build the bench's for every
+/// channel, the product's keys replaced rather than joined.
+///
+/// # Errors
+///
+/// [`UnprovisionedAnchor`] for a channel the table holds no key for: an
+/// empty pin set would let the engine trust the first key it meets.
+pub fn endpoint(channel: Channel) -> Result<Endpoint, UnprovisionedAnchor> {
     #[cfg(feature = "bench")]
     {
         let _ = channel;
         let split = |list: &str| list.split(',').map(str::to_owned).collect();
-        Endpoint {
+        Ok(Endpoint {
             api_base: env!("WARREN_BENCH_API_BASE").to_owned(),
             server_pins: split(env!("WARREN_BENCH_SERVER_PINS")),
             root_pins: split(env!("WARREN_BENCH_ROOT_PINS")),
-        }
+        })
     }
     #[cfg(not(feature = "bench"))]
     {
-        Endpoint {
+        let anchors = warren_sdk::product::TrustAnchors::resolve(channel, None, None)?;
+        Ok(Endpoint {
             api_base: channel.api_url().to_owned(),
-            server_pins: vec![warren_sdk::product::SERVER_PUBKEY_HEX.to_owned()],
-            root_pins: vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()],
-        }
+            server_pins: anchors.server_pubkeys_hex,
+            root_pins: anchors.multihop_root_pubkeys_hex,
+        })
     }
 }
 
@@ -66,7 +72,9 @@ pub fn version_line(channel: Channel) -> String {
     {
         format!(
             "warren-host-bench {version} ({BENCH_MARKER}: {})",
-            endpoint(channel).api_base
+            endpoint(channel)
+                .map(|end| end.api_base)
+                .unwrap_or_default()
         )
     }
     #[cfg(not(feature = "bench"))]
@@ -175,14 +183,16 @@ mod tests {
     #[cfg(not(feature = "bench"))]
     #[test]
     fn a_product_build_pins_the_product_and_says_its_channel() {
+        let end = endpoint(Channel::Beta).expect("beta is provisioned");
+        assert_eq!(end.api_base, Channel::Beta.api_url());
+        assert_eq!(end.server_pins, vec![product::SERVER_PUBKEY_HEX.to_owned()]);
+        assert_eq!(
+            end.root_pins,
+            vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
+        );
+        let refused = endpoint(Channel::Prod).expect_err("prod has no key in the table");
+        assert_eq!(refused.anchor, product::Anchor::ServerKey);
         for channel in [Channel::Prod, Channel::Beta] {
-            let end = endpoint(channel);
-            assert_eq!(end.api_base, channel.api_url());
-            assert_eq!(end.server_pins, vec![product::SERVER_PUBKEY_HEX.to_owned()]);
-            assert_eq!(
-                end.root_pins,
-                vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
-            );
             let line = version_line(channel);
             assert_eq!(
                 line,
@@ -205,7 +215,7 @@ mod tests {
     #[test]
     fn a_bench_build_replaces_the_product_keys_says_bench_and_keeps_out_of_the_real_helper() {
         for channel in [Channel::Prod, Channel::Beta] {
-            let end = endpoint(channel);
+            let end = endpoint(channel).expect("a bench names its keys");
             assert_ne!(end.api_base, Channel::Prod.api_url());
             assert_ne!(end.api_base, Channel::Beta.api_url());
             assert!(

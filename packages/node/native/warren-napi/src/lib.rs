@@ -288,27 +288,37 @@ fn tunnel_exit(exit: &VerifiedExit) -> TunnelExit {
 /// named, else the product's (the bench's in a bench build), unless the caller
 /// allows any root (the SDK trusts the first root it meets when none is
 /// pinned).
-fn root_pins(single: Option<String>, more: Option<Vec<String>>, allow_any: bool) -> Vec<String> {
+fn root_pins(
+    single: Option<String>,
+    more: Option<Vec<String>>,
+    allow_any: bool,
+) -> napi::Result<Vec<String>> {
     let named: Vec<String> = single.into_iter().chain(more.unwrap_or_default()).collect();
     if named.is_empty() && !allow_any {
-        return default_root_pins();
+        return default_root_pins().map_err(|_| {
+            err(
+                "config",
+                "this build pins no multi-hop root for its channel",
+            )
+        });
     }
-    named
+    Ok(named)
 }
 
-/// The roots pinned when the caller names none: the product's, replaced (not
-/// joined) by the bench's in a bench build.
-fn default_root_pins() -> Vec<String> {
+/// The roots pinned when the caller names none: the build channel's in the
+/// contract's table, replaced (not joined) by the bench's in a bench build.
+fn default_root_pins() -> Result<Vec<String>, warren_sdk::product::UnprovisionedAnchor> {
     #[cfg(feature = "bench")]
     {
-        env!("WARREN_BENCH_ROOT_PINS")
+        Ok(env!("WARREN_BENCH_ROOT_PINS")
             .split(',')
             .map(str::to_owned)
-            .collect()
+            .collect())
     }
     #[cfg(not(feature = "bench"))]
     {
-        vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
+        warren_sdk::product::TrustAnchors::resolve(warren_sdk::product::CHANNEL, None, None)
+            .map(|anchors| anchors.multihop_root_pubkeys_hex)
     }
 }
 
@@ -697,7 +707,7 @@ impl WarrenProxy {
             options.multihop_root_pin_hex,
             options.multihop_root_pins_hex,
             options.allow_any_multihop_root.unwrap_or(false),
-        ) {
+        )? {
             builder = builder.multihop_root_pubkey_pin(root);
         }
         for key in options.server_pubkey_pins.unwrap_or_default() {
@@ -1813,16 +1823,25 @@ mod tests {
 
     #[cfg(not(feature = "bench"))]
     #[test]
-    fn a_proxy_naming_no_root_pins_the_product_root_unless_it_allows_any() {
+    fn a_proxy_naming_no_root_pins_the_channel_root_unless_it_allows_any() {
         // "Empty = root TOFU" in the SDK: an entry point that leaves the root
-        // unnamed must not leave it unpinned.
+        // unnamed must not leave it unpinned, and a channel with no root in
+        // the contract's table refuses rather than pins nothing.
+        match warren_sdk::product::CHANNEL
+            .environment()
+            .multihop_root_pubkeys_hex()
+        {
+            Ok(roots) => assert_eq!(
+                root_pins(None, None, false).expect("pinned"),
+                roots.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>()
+            ),
+            Err(_) => assert!(root_pins(None, None, false).is_err()),
+        }
+        assert!(root_pins(None, Some(Vec::new()), true)
+            .expect("any")
+            .is_empty());
         assert_eq!(
-            root_pins(None, None, false),
-            vec![warren_sdk::product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
-        );
-        assert!(root_pins(None, Some(Vec::new()), true).is_empty());
-        assert_eq!(
-            root_pins(Some("aa".repeat(32)), Some(vec!["bb".repeat(32)]), false),
+            root_pins(Some("aa".repeat(32)), Some(vec!["bb".repeat(32)]), false).expect("named"),
             vec!["aa".repeat(32), "bb".repeat(32)]
         );
     }
@@ -1830,7 +1849,7 @@ mod tests {
     #[cfg(feature = "bench")]
     #[test]
     fn a_bench_addon_pins_the_bench_root_in_place_of_the_product_and_says_bench() {
-        let roots = root_pins(None, None, false);
+        let roots = root_pins(None, None, false).expect("a bench names its roots");
         assert!(!roots.is_empty());
         assert!(!roots
             .iter()

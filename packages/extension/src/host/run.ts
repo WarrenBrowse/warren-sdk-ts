@@ -5,12 +5,13 @@ import process from 'node:process';
 import {
   API_BASE_URL_BY_CHANNEL,
   type ProductChannel,
-  SERVER_PUBKEYS_HEX,
   WarrenApiClient,
   apiBaseUrl,
   encodeDeviceIdentity,
   parseDeviceId,
+  productChannel,
   seedFromMnemonic,
+  serverPubkeysFor,
   verifySignedRelayList,
 } from '@warrenbrowse/sdk-core';
 import {
@@ -59,13 +60,20 @@ export function hostApiBase(config: NativeHostConfig, channel: ProductChannel | 
 }
 
 /**
- * Resolves the discovery pins: the configured key, or every product key the
- * other clients pin ({@link SERVER_PUBKEYS_HEX}, a set during a rotation).
- * Never the signer of whatever list the API serves: that would let whoever
- * answers for the API name its own key.
+ * Resolves the discovery pins: the configured key, or every key of the
+ * channel's set in the contract's table (two during a rotation). Never the
+ * signer of whatever list the API serves: that would let whoever answers for
+ * the API name its own key. The extension names the channel, as it does for
+ * {@link hostApiBase}; the build's channel answers one that names none.
+ * @throws {UnprovisionedAnchorError} for a channel with no key to pin.
  */
-export function resolveServerPins(config: NativeHostConfig): readonly string[] {
-  return config.serverPubkeyPin ? [config.serverPubkeyPin] : SERVER_PUBKEYS_HEX;
+export function resolveServerPins(
+  config: NativeHostConfig,
+  channel: ProductChannel | undefined,
+): readonly string[] {
+  return config.serverPubkeyPin
+    ? [config.serverPubkeyPin]
+    : serverPubkeysFor(channel ?? productChannel);
 }
 
 /**
@@ -98,12 +106,13 @@ export function hostTunnelFactory(
 ): HostTunnelFactory {
   return async (mnemonic, onState, init) => {
     const apiBase = hostApiBase(config, init?.channel);
-    // The directory's root is the product's unless configured: ProxyTunnel
+    // The directory's root is the channel's unless configured: ProxyTunnel
     // pins it by default.
     return ProxyTunnel.create({
       mnemonic,
       apiBase,
-      serverPubkeyPin: resolveServerPins(config),
+      serverPubkeyPin: resolveServerPins(config, init?.channel),
+      ...(init?.channel ? { channel: init.channel } : {}),
       ...(init?.daita !== undefined ? { daita: init.daita } : {}),
       ...(config.multihopRootPinHex ? { multihopRootPinHex: config.multihopRootPinHex } : {}),
       ...(config.stateDir ? { stateDir: config.stateDir } : {}),
@@ -155,7 +164,10 @@ export function runNativeHost(config: NativeHostConfig): Promise<void> {
   const session = new HostSession({
     listExits: async (channel) => {
       const client = new WarrenApiClient({ baseUrl: hostApiBase(config, channel) });
-      const verified = verifySignedRelayList(await client.exits(), resolveServerPins(config));
+      const verified = verifySignedRelayList(
+        await client.exits(),
+        resolveServerPins(config, channel),
+      );
       return verified.relays.map((relay) => ({
         country: relay.country,
         city: relay.city,
