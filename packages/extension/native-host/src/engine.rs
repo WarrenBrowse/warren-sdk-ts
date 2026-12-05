@@ -112,6 +112,24 @@ pub fn map_sdk_error(e: &SdkError) -> HostError {
     }
 }
 
+/// [`map_first_session_error`], except that a refusal of a device revoked from
+/// another device of the account (the engine stops it as not authorized) is
+/// answered `device_revoked`, which the extension signs out on.
+#[must_use]
+pub fn first_session_refusal(e: &FirstSessionError, device_revoked: bool) -> HostError {
+    match e {
+        FirstSessionError::Refused(warren_sdk::transport::FatalCause::NotAuthorized)
+            if device_revoked =>
+        {
+            HostError::new(
+                ErrorCode::DeviceRevoked,
+                "this device was disconnected from another device of the account",
+            )
+        }
+        _ => map_first_session_error(e),
+    }
+}
+
 /// Maps a first session that did not come up to a code the extension can
 /// tell apart: a refusal by its cause, a bound that passed by where the
 /// datapath stood. Fixed strings: nothing names the exit or the account.
@@ -690,7 +708,7 @@ impl HostTunnel for EngineTunnel {
         handle
             .first_session(warren_sdk::FIRST_SESSION_WITHIN)
             .await
-            .map_err(|e| map_first_session_error(&e))?;
+            .map_err(|e| first_session_refusal(&e, self.client.device_revoked()))?;
         let listeners = Listeners {
             endpoints: Endpoints {
                 socks5: handle.local_addr().to_string(),
@@ -750,6 +768,38 @@ mod tests {
     use warren_sdk::api::{HttpRequest, HttpResponse, TransportError};
 
     use super::*;
+
+    /// Every refusal of the account's own standing that the SDK stops a
+    /// supervised datapath with crosses as the code the extension already
+    /// shows for it: no subscription, the device cap, the device clock, a
+    /// ban, and a device revoked from another device of the account.
+    #[test]
+    fn every_refusal_of_the_account_crosses_as_its_own_code() {
+        use warren_sdk::transport::FatalCause;
+        let cases = [
+            (FatalCause::NotAuthorized, false, ErrorCode::NotAuthorized),
+            (FatalCause::NotAuthorized, true, ErrorCode::DeviceRevoked),
+            (FatalCause::DeviceLimit, false, ErrorCode::DeviceLimit),
+            (FatalCause::ClockSkew, false, ErrorCode::ClockSkew),
+            (FatalCause::Banned, false, ErrorCode::Banned),
+        ];
+        for (cause, revoked, code) in cases {
+            assert_eq!(
+                first_session_refusal(&FirstSessionError::Refused(cause), revoked).code,
+                code,
+                "{cause:?}, revoked {revoked}"
+            );
+        }
+        // A bound that passed is no refusal of the account.
+        let bound = FirstSessionError::NotWithin {
+            within: std::time::Duration::from_secs(30),
+            pin: PinState::Connecting,
+        };
+        assert_eq!(
+            first_session_refusal(&bound, false).code,
+            ErrorCode::ExitUnreachable
+        );
+    }
 
     /// An account the token issuer refused for want of a subscription
     /// crosses as the extension's existing `not_authorized`, whichever way it
