@@ -1,11 +1,16 @@
 import {
   type SessionTokenLease,
+  type VerifiedExit,
   WarrenEdgeError,
-  decodeMultihopFrame,
+  WarrenPqClientSession,
+  WarrenPqExitSession,
+  XWING_MLKEM_CT_LEN,
+  decodeMultihopFrameV2,
+  encodeMultihopFrameV2,
+  xwingRecipientFromXwingSeed,
 } from '@warrenbrowse/sdk-core';
 import { describe, expect, it } from 'vitest';
 
-const hexToBytes = (hex: string): Uint8Array => new Uint8Array(Buffer.from(hex, 'hex'));
 import {
   type EdgeBidiStream,
   type EdgeReadable,
@@ -13,16 +18,42 @@ import {
   WarrenEdgeConnection,
   type WebTransportLike,
   connectEdgeTunnel,
-  selectSessionEphemeral,
+  connectEdgeTunnelToExit,
+  selectSessionSeeds,
 } from '../src/edge.js';
 
-const EXIT_PUB = hexToBytes('1a239249ea74403babc01f32df9931a16f71ac8972c461d69fed15640e310639');
+const toHex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
+const enc = (text: string): Uint8Array => new TextEncoder().encode(text);
+const dec = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
+// The exit's X-Wing key pair: its X25519 half is the published multi-hop key,
+// its ML-KEM half the key the operational signature covers.
+const RECIPIENT = xwingRecipientFromXwingSeed(new Uint8Array(32).fill(0x31));
+const EXIT_PUB = RECIPIENT.publicKey.x25519Pubkey;
+const EXIT_MLKEM = RECIPIENT.publicKey.mlkem768Ek;
 const EXIT_ID = new Uint8Array(16).fill(0xa1);
-const EPHEMERAL = new Uint8Array(32).fill(0x22);
-// A reverse frame sealed by a real Rust exit for this exact session (epoch 7,
-// seq 99, plaintext "exit-reply-to-browser"), reused as the fake edge's reply.
-const REVERSE_FRAME = hexToBytes(
-  '01a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a107630faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f200093fbafe93b32ac6be23dfeb0be4fb8159436a90f4b0b6bfbfa18844c42c9b4646c3c34719d',
+const SEEDS = { mSeed: new Uint8Array(32).fill(0x41), ephXSeed: new Uint8Array(32).fill(0x22) };
+
+// The exit's side of the session the connection opens under SEEDS, built the
+// way an exit builds it: X-Wing decapsulation of the client's ciphertexts.
+function exitSide(): WarrenPqExitSession {
+  const client = WarrenPqClientSession.createDeterministic(
+    RECIPIENT.publicKey,
+    EXIT_ID,
+    SEEDS.mSeed,
+    SEEDS.ephXSeed,
+  );
+  return WarrenPqExitSession.create(
+    RECIPIENT.secretKey,
+    client.encapsulatedKey,
+    client.pqCt,
+    EXIT_ID,
+  );
+}
+
+// A reverse frame the exit seals for that session (seq 99), the fake edge's reply.
+const REVERSE_FRAME = encodeMultihopFrameV2(
+  exitSide().sealResponse(enc('exit-reply-to-browser'), 0, 99n),
 );
 
 function readableOf(chunks: Uint8Array[]): EdgeReadable {
@@ -83,25 +114,22 @@ async function openConn(capture: FakeCapture): Promise<WarrenEdgeConnection> {
   return WarrenEdgeConnection.open({
     url: 'https://edge.test:51443/warren',
     exitX25519Pubkey: EXIT_PUB,
+    exitMlkem768Pubkey: EXIT_MLKEM,
     exitId: EXIT_ID,
-    ephemeralPrivForTest: EPHEMERAL,
+    pqSeedsForTest: SEEDS,
     webTransportFactory: () => fakeWebTransport(capture),
   });
 }
 
-describe('selectSessionEphemeral (hardening: fixed test ephemeral needs an injected factory)', () => {
-  it('honors the fixed ephemeral when a WebTransport factory is injected (test path)', () => {
-    const eph = new Uint8Array(32).fill(0x22);
+describe('selectSessionSeeds (hardening: fixed test seeds need an injected factory)', () => {
+  it('honors the fixed seeds when a WebTransport factory is injected (test path)', () => {
     const factory = () => fakeWebTransport({ setupWrites: [], datagramWrites: [] });
-    expect(
-      selectSessionEphemeral({ webTransportFactory: factory, ephemeralPrivForTest: eph }),
-    ).toBe(eph);
+    expect(selectSessionSeeds({ webTransportFactory: factory, pqSeedsForTest: SEEDS })).toBe(SEEDS);
   });
 
-  it('ignores a stray fixed ephemeral in production (no factory) so it cannot pin the nonce', () => {
-    const eph = new Uint8Array(32).fill(0x22);
+  it('ignores stray fixed seeds in production (no factory) so they cannot pin the session key', () => {
     // No factory = real global WebTransport = production: the seam must be dropped.
-    expect(selectSessionEphemeral({ ephemeralPrivForTest: eph })).toBeUndefined();
+    expect(selectSessionSeeds({ pqSeedsForTest: SEEDS })).toBeUndefined();
   });
 });
 
@@ -134,8 +162,9 @@ describe('WarrenEdgeConnection', () => {
     const conn = await WarrenEdgeConnection.open({
       url: 'https://edge.test:51443/warren',
       exitX25519Pubkey: EXIT_PUB,
+      exitMlkem768Pubkey: EXIT_MLKEM,
       exitId: EXIT_ID,
-      ephemeralPrivForTest: EPHEMERAL,
+      pqSeedsForTest: SEEDS,
       webTransportFactory: () => ({
         ready: Promise.resolve(),
         closed: new Promise(() => {}),
@@ -150,48 +179,51 @@ describe('WarrenEdgeConnection', () => {
       }),
     });
 
-    const reply = await conn.setup(new TextEncoder().encode('browser-setup'));
-    expect(new TextDecoder().decode(reply)).toBe('exit-reply-to-browser');
+    const reply = await conn.setup(enc('browser-setup'));
+    expect(dec(reply)).toBe('exit-reply-to-browser');
   });
 
-  it('seals the setup frame and opens the exit reply', async () => {
+  it('seals the setup frame post-quantum, so the exit opens it, and opens the exit reply', async () => {
     const capture: FakeCapture = { setupWrites: [], datagramWrites: [] };
     const conn = await openConn(capture);
 
-    const reply = await conn.setup(new TextEncoder().encode('browser-setup'));
+    const reply = await conn.setup(enc('browser-setup'));
 
-    // Exactly one sealed setup frame was written to the bidi stream.
+    // Exactly one /v2 setup frame, carrying the ML-KEM ciphertext.
     expect(capture.setupWrites).toHaveLength(1);
-    const sent = decodeMultihopFrame(capture.setupWrites[0]!);
-    expect(sent.version).toBe(1);
+    const sent = decodeMultihopFrameV2(capture.setupWrites[0]!);
+    expect(sent.version).toBe(2);
     expect(Array.from(sent.exitId)).toEqual(Array.from(EXIT_ID));
     expect(sent.epoch).toBe(0);
     expect(sent.seq).toBe(0n);
-    expect(sent.ciphertext.length).toBe('browser-setup'.length);
+    expect(sent.pqCt.length).toBe(XWING_MLKEM_CT_LEN);
+    expect(dec(exitSide().open(sent))).toBe('browser-setup');
 
-    // The reply frame was HPKE-opened to the exit's plaintext.
-    expect(new TextDecoder().decode(reply)).toBe('exit-reply-to-browser');
+    expect(dec(reply)).toBe('exit-reply-to-browser');
   });
 
-  it('seals DATA datagrams with a monotonic seq', async () => {
+  it('seals DATA datagrams post-quantum with a monotonic seq and no ML-KEM ciphertext', async () => {
     const capture: FakeCapture = { setupWrites: [], datagramWrites: [] };
     const conn = await openConn(capture);
 
-    await conn.sendData(new TextEncoder().encode('packet-one'));
-    await conn.sendData(new TextEncoder().encode('packet-two'));
+    await conn.sendData(enc('packet-one'));
+    await conn.sendData(enc('packet-two'));
 
     expect(capture.datagramWrites).toHaveLength(2);
-    expect(decodeMultihopFrame(capture.datagramWrites[0]!).seq).toBe(0n);
-    expect(decodeMultihopFrame(capture.datagramWrites[1]!).seq).toBe(1n);
+    const [first, second] = capture.datagramWrites.map((b) => decodeMultihopFrameV2(b));
+    expect(first!.seq).toBe(0n);
+    expect(second!.seq).toBe(1n);
+    expect(first!.pqCt.length).toBe(0);
+    expect(dec(exitSide().open(second!))).toBe('packet-two');
   });
 
-  it('opens inbound DATA datagrams via the reverse HPKE path', async () => {
+  it('opens inbound DATA datagrams via the reverse post-quantum path', async () => {
     const capture: FakeCapture = { setupWrites: [], datagramWrites: [] };
     const conn = await openConn(capture);
 
     const first = await conn.incoming().next();
     expect(first.done).toBe(false);
-    expect(new TextDecoder().decode(first.value)).toBe('exit-reply-to-browser');
+    expect(dec(first.value as Uint8Array)).toBe('exit-reply-to-browser');
   });
 
   // Locks the wiring: openTunnel seals an IpRequestV7 control message (what the
@@ -209,7 +241,7 @@ describe('WarrenEdgeConnection', () => {
     // The IpRequestV7 (0xC0 0x03 0x05 | prefer None | wants_ipv6 | count |
     // token | wants_daita) was sealed and sent before the reply was decoded.
     expect(capture.setupWrites).toHaveLength(1);
-    const sent = decodeMultihopFrame(capture.setupWrites[0]!);
+    const sent = decodeMultihopFrameV2(capture.setupWrites[0]!);
     expect(Array.from(sent.exitId)).toEqual(Array.from(EXIT_ID));
     expect(sent.ciphertext.length).toBe(6 + 354 + 1); // header + 354-byte token + wants_daita
   });
@@ -236,8 +268,9 @@ describe('connectEdgeTunnel token walk', () => {
     return {
       url: 'https://edge.test:51443/warren',
       exitX25519Pubkey: EXIT_PUB,
+      exitMlkem768Pubkey: EXIT_MLKEM,
       exitId: EXIT_ID,
-      ephemeralPrivForTest: EPHEMERAL,
+      pqSeedsForTest: SEEDS,
       webTransportFactory: () => {
         dials.count += 1;
         return fakeWebTransport(capture);
@@ -257,7 +290,7 @@ describe('connectEdgeTunnel token walk', () => {
     expect(dials.count).toBe(1);
     expect(capture.setupWrites).toHaveLength(1);
     // 0xC0 0x03 0x05 | Some(0.0.0.0) | wants_ipv6 | count=1 | token | wants_daita
-    const sent = decodeMultihopFrame(capture.setupWrites[0]!);
+    const sent = decodeMultihopFrameV2(capture.setupWrites[0]!);
     expect(sent.ciphertext.length).toBe(3 + 5 + 1 + 1 + 354 + 1);
   });
 
@@ -292,6 +325,7 @@ describe('connectEdgeTunnel token walk', () => {
     const conn = await WarrenEdgeConnection.open({
       url: 'https://edge.test:51443/warren',
       exitX25519Pubkey: EXIT_PUB,
+      exitMlkem768Pubkey: EXIT_MLKEM,
       exitId: EXIT_ID,
       webTransportFactory: () => fakeWebTransport({ setupWrites: [], datagramWrites: [] }),
       ...(lease ? { lease } : {}),
@@ -300,5 +334,50 @@ describe('connectEdgeTunnel token walk', () => {
     expect(held.has(0xcd)).toBe(true);
     conn.close();
     expect(held.has(0xcd)).toBe(false);
+  });
+});
+
+describe('connectEdgeTunnelToExit', () => {
+  const exit = (mlkem: Uint8Array | undefined): VerifiedExit => ({
+    exitIdHex: toHex(EXIT_ID),
+    exitEd25519PubkeyHex: '33'.repeat(32),
+    exitX25519PubkeyHex: toHex(EXIT_PUB),
+    endpoint: '198.51.100.7:443',
+    country: 'ro',
+    city: 'Bucharest',
+    weight: 1,
+    dnsDisabled: false,
+    edgeCertSha256: '44'.repeat(32),
+    ...(mlkem ? { exitMlkem768PubkeyHex: toHex(mlkem) } : {}),
+  });
+
+  it('refuses an exit whose signed descriptor offers no post-quantum key, before any dial', async () => {
+    const dials = { count: 0 };
+    const err = await connectEdgeTunnelToExit(exit(undefined), {
+      tokens: [new Uint8Array(354).fill(0xcd)],
+      webTransportFactory: () => {
+        dials.count += 1;
+        return fakeWebTransport({ setupWrites: [], datagramWrites: [] });
+      },
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(WarrenEdgeError);
+    expect((err as WarrenEdgeError).code).toBe('pq_unavailable');
+    expect(dials.count).toBe(0);
+  });
+
+  it('seals to the signed post-quantum key of the exit', async () => {
+    const capture: FakeCapture = { setupWrites: [], datagramWrites: [] };
+    await expect(
+      connectEdgeTunnelToExit(exit(EXIT_MLKEM), {
+        tokens: [new Uint8Array(354).fill(0xcd)],
+        pqSeedsForTest: SEEDS,
+        webTransportFactory: () => fakeWebTransport(capture),
+      }),
+    ).rejects.toThrow(/not a control message/);
+
+    const sent = decodeMultihopFrameV2(capture.setupWrites[0]!);
+    expect(sent.pqCt.length).toBe(XWING_MLKEM_CT_LEN);
+    expect(exitSide().open(sent).length).toBe(3 + 5 + 1 + 1 + 354 + 1);
   });
 });

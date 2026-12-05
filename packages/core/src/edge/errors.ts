@@ -16,6 +16,9 @@ export type WarrenEdgeErrorCode =
    * exit refused every one (a serial leased elsewhere, or an invalid token).
    * Says nothing about the account; a later attempt can succeed. */
   | 'no_session_token'
+  /** The exit's signed descriptor offers no post-quantum seal key. The edge
+   * seals post-quantum only, so it refuses rather than dial classically. */
+  | 'pq_unavailable'
   /** The WebTransport handshake or transport to the edge failed. */
   | 'handshake';
 

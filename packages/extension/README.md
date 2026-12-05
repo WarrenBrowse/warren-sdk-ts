@@ -412,7 +412,9 @@ than the native host datapath: a Warren session nested inside
 TLS-over-HTTP/3 is the nested-TLS shape the native path avoids. `connectEdgeTunnelToExit`
 is zero-config: it derives the WebTransport URL from a `VerifiedExit`'s host
 plus the well-known `WARREN_EDGE_PORT` (8443) and pins the ephemeral cert from
-the signed directory's `edgeCertSha256`. It does not replace the native tunnel
+the signed directory's `edgeCertSha256`. It seals post-quantum only (X-Wing, to
+the exit's `exitMlkem768PubkeyHex`) and refuses an exit that offers no signed
+post-quantum key with `pq_unavailable`. It does not replace the native tunnel
 described above; reach for it only where native messaging is genuinely
 unavailable.
 
