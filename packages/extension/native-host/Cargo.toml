@@ -1,6 +1,6 @@
 [package]
 name = "warren-native-host"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.91"
 license = "AGPL-3.0-or-later"
@@ -32,7 +32,7 @@ bench = []
 # the Node host carry one engine. Local builds and CI resolve it from a
 # checkout through the gitignored override described in
 # packages/extension/README.md ("Building the helper").
-warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "470cc9d5fade5568a0751ec4e32217402dbba0a4" }
+warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "73f44dfacf9fa6c49c6f05a1a5ab2f044c22bc25" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }

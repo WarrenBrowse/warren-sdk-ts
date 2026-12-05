@@ -55,6 +55,12 @@ fn map_client_error(e: ClientError) -> napi::Error {
         // capped account opens its device list. No retry heals either.
         e @ ClientError::DeviceRevoked { .. } => err("device_revoked", e),
         e @ ClientError::DeviceLimitReached => err("device_limit", e),
+        // The token issuer refused the account: the helper's code and words
+        // for an exit refusing it.
+        ClientError::NotSubscribed => err(
+            "not_authorized",
+            "the exit refused the account: it has no active subscription",
+        ),
         other => err("api", other),
     }
 }
@@ -1503,6 +1509,16 @@ fn client_builder(identity: WarrenIdentity) -> warren_sdk::WarrenClientBuilder {
 mod tests {
     use warren_sdk::discovery::VerifiedEntry;
 
+    /// An account the token issuer refused for want of a subscription
+    /// crosses as the helper's `not_authorized`, not as a generic API error.
+    #[test]
+    fn an_account_with_no_subscription_crosses_as_not_authorized() {
+        let reason = map_client_error(ClientError::NotSubscribed).reason;
+        assert!(reason.starts_with("not_authorized: "), "{reason}");
+        let reason = map_sdk_error(SdkError::Api(ClientError::NotSubscribed)).reason;
+        assert!(reason.starts_with("not_authorized: "), "{reason}");
+    }
+
     /// A proxy with no session token (no subscription, the device limit, a
     /// clock the issuer refused, an API unreachable at mint time) dials an
     /// exit: the exit must never read a setup that names the wallet. The fake
@@ -1537,6 +1553,11 @@ mod tests {
             .min_suite(warren_sdk::KemSuite::Dhkem)
             .build()
             .expect("the client builds");
+
+        assert!(matches!(
+            client.session_admission(),
+            warren_sdk::SessionAdmission::TokensOnly
+        ));
 
         let dialled = tokio::time::timeout(
             std::time::Duration::from_secs(10),

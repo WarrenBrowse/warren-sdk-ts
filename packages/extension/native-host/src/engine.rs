@@ -67,6 +67,12 @@ pub fn map_client_error(e: &ClientError) -> HostError {
             ErrorCode::DeviceLimit,
             "the account already has as many devices as it may",
         ),
+        // The token issuer refused the account: the same answer, and the
+        // same words, as an exit refusing it.
+        ClientError::NotSubscribed => HostError::new(
+            ErrorCode::NotAuthorized,
+            "the exit refused the account: it has no active subscription",
+        ),
         _ => HostError::new(ErrorCode::Transport, "the API request failed"),
     }
 }
@@ -81,7 +87,9 @@ pub fn map_sdk_error(e: &SdkError) -> HostError {
             HostError::new(ErrorCode::Api, format!("server returned status {status}"))
         }
         SdkError::Api(
-            inner @ (ClientError::DeviceRevoked { .. } | ClientError::DeviceLimitReached),
+            inner @ (ClientError::DeviceRevoked { .. }
+            | ClientError::DeviceLimitReached
+            | ClientError::NotSubscribed),
         ) => map_client_error(inner),
         SdkError::Api(inner) => HostError::new(ErrorCode::Api, map_client_error(inner).message),
         SdkError::Discovery(_)
@@ -743,6 +751,23 @@ mod tests {
 
     use super::*;
 
+    /// An account the token issuer refused for want of a subscription
+    /// crosses as the extension's existing `not_authorized`, whichever way it
+    /// arrives: the SDK's typed fatal on a dial with no token, or the API
+    /// error itself.
+    #[test]
+    fn an_account_with_no_subscription_crosses_as_not_authorized() {
+        use warren_sdk::transport::FatalCause;
+        assert_eq!(
+            map_sdk_error(&SdkError::Api(ClientError::NotSubscribed)).code,
+            ErrorCode::NotAuthorized
+        );
+        assert_eq!(
+            map_first_session_error(&FirstSessionError::Refused(FatalCause::NotAuthorized)).code,
+            ErrorCode::NotAuthorized
+        );
+    }
+
     /// The helper's client with no session token (no subscription, the
     /// device limit, a clock the issuer refused, an API unreachable at mint
     /// time) dials an exit: the exit must never read a setup that names the
@@ -777,6 +802,11 @@ mod tests {
             .min_suite(warren_sdk::KemSuite::Dhkem)
             .build()
             .expect("the client builds");
+
+        assert!(matches!(
+            client.session_admission(),
+            SessionAdmission::TokensOnly
+        ));
 
         let dialled = tokio::time::timeout(
             std::time::Duration::from_secs(10),
