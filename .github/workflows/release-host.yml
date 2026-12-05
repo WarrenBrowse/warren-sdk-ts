@@ -225,12 +225,15 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: |
           set -euo pipefail
-          # Persistent cache outside _work, one per target (the runner GC
-          # wipes leaf target/ dirs in _work). Tag runs keep their own: a dry
-          # run can be dispatched from any branch, and what it compiles must
-          # never be reused by a release.
+          # Persistent cache, one per target, in this runner's own work
+          # directory: never under $HOME, which the three runners of the Mac
+          # share, so two runs at once (two tags, two dispatches) would write
+          # the one release/warren-host this step tests and packages after
+          # cargo returns. The runner GC caps it (_work/*/*/target). Tag runs
+          # keep their own: a dry run can be dispatched from any branch, and
+          # what it compiles must never be reused by a release.
           kind=dry; [ "$EVENT" = push ] && kind=release
-          export CARGO_TARGET_DIR="$HOME/warren-host-target-$kind-$TARGET"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/$kind-$TARGET"
           # A wedged cargo prints nothing and waits forever (seen under
           # emulation); only `timeout` ends it (GNU coreutils: Linux lanes).
           cargo_ci() {

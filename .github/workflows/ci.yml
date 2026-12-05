@@ -220,8 +220,12 @@ jobs:
         working-directory: sdk-ts/packages/extension/native-host
         run: |
           set -euo pipefail
-          # Persistent cache outside _work, apart from the release lanes'.
-          export CARGO_TARGET_DIR="$HOME/warren-host-target-ci"
+          # Persistent cache in this runner's own work directory, never
+          # under $HOME, which the three runners of the Mac share: there two
+          # jobs at once uplifted their commits' warren-host to one path, and
+          # each one's stdio and install tests run that path
+          # (CARGO_BIN_EXE_warren-host). The runner GC caps it (_work/*/*/target).
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/ci"
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
@@ -238,7 +242,7 @@ jobs:
           printf '%s\n' '[patch."https://github.com/WarrenBrowse/warren-sdk-rs.git"]' \
             'warren-sdk = { path = "../../../../../warren-sdk-rs/crates/warren-sdk" }' \
             > .cargo/config.toml
-          export CARGO_TARGET_DIR="$HOME/warren-host-target-ci"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/ci"
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test --lib
