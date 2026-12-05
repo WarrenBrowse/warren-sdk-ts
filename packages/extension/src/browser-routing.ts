@@ -46,6 +46,7 @@
 
 import { base64urlnopad } from '@scure/base';
 import { WarrenExtensionError } from './client.js';
+import { isPlainHttpCanary } from './plain-http.js';
 import type { ExtensionProxyAuth } from './protocol.js';
 import {
   FAIL_CLOSED_PROXY,
@@ -581,6 +582,11 @@ export function attachFirefoxRouting(
         return ours && state.exempt.some((h) => h.toLowerCase() === host)
           ? { type: 'direct' }
           : FAIL_CLOSED_PROXY;
+      }
+      // The canary asks what the ingress does with plain HTTP, so it goes
+      // through the ingress whatever the split says about its host.
+      if (state.tier === 'ingress' && isPlainHttpCanary(request.url)) {
+        return firefoxProxyInfoFor(state.endpoint, await credentials.current());
       }
       if (!shouldTunnelRequest({ host, pageHost: pageHostOf(request) }, state.split)) {
         return { type: 'direct' };

@@ -9,7 +9,10 @@
  * through them with `chrome.proxy` while closing the WebRTC leak. Requires the
  * `proxy`, `privacy` and `nativeMessaging` permissions, plus on Chromium
  * `webRequest`, `webRequestAuthProvider` and a host permission for every URL,
- * so the listener's `407` reaches `attachChromiumProxyAuth`.
+ * so the listener's `407` reaches `attachChromiumProxyAuth`. The plain-HTTP
+ * upgrade on the ingress tier (`plain-http.ts`) adds
+ * `declarativeNetRequestWithHostAccess` on Chromium and `webRequestBlocking`
+ * on Firefox.
  */
 export {
   WarrenBrowserVpn,
@@ -98,6 +101,21 @@ export {
   type RoutingStore,
   type WebRequestLike,
 } from './browser-routing.js';
+export {
+  CANARY_TTL_MS,
+  PLAIN_HTTP_CANARY_PARAM,
+  PLAIN_HTTP_RULE_IDS,
+  PlainHttpCanary,
+  attachFirefoxPlainHttpUpgrade,
+  buildPlainHttpUpgradeRules,
+  isPlainHttpCanary,
+  syncPlainHttpUpgrade,
+  upgradingRoutingStore,
+  type DeclarativeNetRequestLike,
+  type DnrRule,
+  type FirefoxBlockingWebRequestLike,
+  type UpgradingRoutingStore,
+} from './plain-http.js';
 export {
   hardenBrowserLeaks,
   releaseBrowserLeaks,

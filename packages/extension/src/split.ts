@@ -32,6 +32,8 @@ export interface FirefoxRequestDetails {
   /** The frames above that document, the immediate parent first and the
    * top-level page last; empty for a request of the top-level page. */
   frameAncestors?: { url: string }[];
+  /** The tab the request belongs to, `-1` outside any tab. */
+  tabId?: number;
   /** The resource that triggered the request (MDN `proxy.RequestDetails`):
    * a page's URL, or the extension's own for its background's calls. */
   originUrl?: string;

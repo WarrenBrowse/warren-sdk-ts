@@ -171,6 +171,29 @@ treat the persisted proxy setting as ground truth, keep UI state in
 backoff when you need an always-on session. See [`example/`](./example) for a
 complete minimal extension.
 
+### Plain `http://` on the ingress tier
+
+The exit's `https` ingress tunnels CONNECT only, and hands any other request
+to its decoy, so a plain-HTTP request sent to it as a proxy (absolute-form
+`GET`) gets a fake `404` from "nginx". `plain-http.ts` upgrades such requests
+to HTTPS while the browser routes through the ingress, following the split:
+
+- Chromium: `upgradingRoutingStore(store, chrome.declarativeNetRequest)`
+  installs dynamic `upgradeScheme` rules with every ingress record saved and
+  removes them with any other (multi-hop, lockdown, none); call its
+  `reconcile()` on every worker start. Needs
+  `declarativeNetRequestWithHostAccess`.
+- Firefox: `attachFirefoxPlainHttpUpgrade(webRequest, store, canary)`, a
+  blocking `onBeforeRequest` answering `upgradeToSecure`. Its MASQUE leg
+  carries plain HTTP over QUIC (CONNECT), but over its TCP fallback Firefox
+  sends the request in origin form and meets the decoy, so on MASQUE a
+  `PlainHttpCanary` (one read of a known plain-HTTP address, the API's, which
+  really answers a redirect) decides. Needs `webRequestBlocking`.
+
+A WebSocket (`ws://`) is never upgraded: browsers open it through a proxy
+with a CONNECT. What the user sees when a site has no HTTPS is the product's
+business (warren-extension `docs/ARCHITECTURE.md`).
+
 ## The helper (`warren-host`)
 
 The shipped native messaging host is `warren-host`, the crate in
