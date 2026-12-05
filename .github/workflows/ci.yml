@@ -208,9 +208,13 @@ jobs:
       - uses: ./sdk-ts/.github/actions/engine-siblings
         with:
           token: ${{ secrets.ENGINE_TOKEN }}
-      - uses: dtolnay/rust-toolchain@1.91.0
-        with:
-          components: rustfmt, clippy
+      # Never dtolnay/rust-toolchain here: it runs `rustup default`, and the
+      # runners of this Mac share one ~/.rustup, so it would move every other
+      # job's toolchain. The repo's rust-toolchain.toml names it, and the
+      # script exports it to every later step (scripts/ci/rust_toolchain.sh).
+      - name: Rust toolchain (rust-toolchain.toml, never the shared default)
+        shell: bash
+        run: bash sdk-ts/scripts/ci/rust_toolchain.sh sdk-ts --components rustfmt,clippy
       - name: fmt, clippy, test
         shell: bash
         working-directory: sdk-ts/packages/extension/native-host
@@ -227,14 +231,9 @@ jobs:
       - name: warren-napi fmt, clippy, test
         shell: bash
         working-directory: sdk-ts/packages/node/native/warren-napi
-        # The crate has no rust-toolchain.toml, and the runners of this Mac
-        # share one ~/.rustup whose default another job can move between two
-        # steps of this one (it read 1.89 on 2026-12-05 and the engine needs
-        # 1.91): name the toolchain here.
-        env:
-          RUSTUP_TOOLCHAIN: 1.91.0
         run: |
           set -euo pipefail
+          rustup show active-toolchain
           mkdir -p .cargo
           printf '%s\n' '[patch."https://github.com/WarrenBrowse/warren-sdk-rs.git"]' \
             'warren-sdk = { path = "../../../../../warren-sdk-rs/crates/warren-sdk" }' \

@@ -1,0 +1,8 @@
+# The one toolchain of every Rust crate in this repo (the helper in
+# packages/extension/native-host, the napi addon in
+# packages/node/native/warren-napi), on every CI leg. Its floor is the
+# engine's, warren-sdk-rs rust-toolchain.toml (smoltcp 0.14 needs 1.91).
+[toolchain]
+channel = "1.91.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -124,14 +124,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      # Install the pinned toolchain on every runner: the macOS ARM64 runner
-      # has rust but not rustup on this job's PATH (a bare `rustup target add`
-      # there fails with "command not found"). dtolnay provides rustup + the host target on all.
-      # The version follows warren-sdk-rs's rust-toolchain.toml, the engine's
-      # floor (smoltcp 0.14 needs 1.91).
+      # The toolchain is the repo's rust-toolchain.toml (the engine's floor,
+      # smoltcp 0.14 needs 1.91). The container leg gets rustup and it from
+      # dtolnay/rust-toolchain. Never that action on the Mac: it runs
+      # `rustup default`, and the runners of this Mac share one ~/.rustup, so
+      # it would move every other job's toolchain; the script installs the
+      # file's toolchain and exports it to every later step instead
+      # (scripts/ci/rust_toolchain.sh).
       - uses: dtolnay/rust-toolchain@1.91.0
+        if: runner.os != 'macOS'
         with:
           targets: ${{ matrix.target }}
+      - name: Rust toolchain (rust-toolchain.toml, never the shared default)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash sdk-ts/scripts/ci/rust_toolchain.sh sdk-ts --targets ${{ matrix.target }}
       - name: Rust target
         shell: bash
         run: rustup target add ${{ matrix.target }} || true
@@ -139,6 +146,7 @@ jobs:
         shell: bash
         working-directory: sdk-ts/packages/node/native/warren-napi
         run: |
+          rustup show active-toolchain
           # --dts keeps the generated typings away from the curated index.d.ts
           # (napi's default output path, left empty on cached builds). napi
           # hands what follows `--` to cargo: on darwin, Apple's linker strips

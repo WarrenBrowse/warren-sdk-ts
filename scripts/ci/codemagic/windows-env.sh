@@ -63,8 +63,8 @@ install_rustup() {
         "$CM_TOOLS/rustup-init.exe" -y --default-toolchain none --profile minimal --no-modify-path
         rm -f "$CM_TOOLS/rustup-init.exe"
     fi
-    # No toolchain here: the repo root has no rust-toolchain.toml, and each
-    # crate names its own (native-host's file, warren-napi's 1.91.0).
+    # No toolchain here: each script installs the one the repo's
+    # rust-toolchain.toml names, from inside its crate.
     rustup --version
 }
 

@@ -11,8 +11,8 @@ crate=packages/node/native/warren-napi
 
 enter_tools() {
     install_rustup
-    rustup toolchain install 1.91.0 --profile minimal --target x86_64-pc-windows-msvc
-    rustup default 1.91.0
+    # The repo's rust-toolchain.toml governs the crate, as in host-windows.sh.
+    (cd "$crate" && rustup toolchain install && rustup target add x86_64-pc-windows-msvc)
     install_node 20
 }
 

@@ -182,9 +182,19 @@ jobs:
       - uses: ./sdk-ts/.github/actions/engine-siblings
         with:
           token: ${{ secrets.ENGINE_TOKEN }}
+      # Never dtolnay/rust-toolchain on the Mac: it runs `rustup default`, and
+      # the runners of this Mac share one ~/.rustup, so it would move every
+      # other job's toolchain. The script installs the repo's
+      # rust-toolchain.toml toolchain and exports it to every later step
+      # (scripts/ci/rust_toolchain.sh).
       - uses: dtolnay/rust-toolchain@1.91.0
+        if: runner.os != 'macOS'
         with:
           targets: ${{ matrix.extra_target && format('{0},{1}', matrix.target, matrix.extra_target) || matrix.target }}
+      - name: Rust toolchain (rust-toolchain.toml, never the shared default)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash sdk-ts/scripts/ci/rust_toolchain.sh sdk-ts --targets ${{ matrix.extra_target && format('{0},{1}', matrix.target, matrix.extra_target) || matrix.target }}
       - name: Rust targets for the crate's pinned toolchain
         shell: bash
         working-directory: sdk-ts/packages/extension/native-host
