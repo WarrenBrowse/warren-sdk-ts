@@ -1678,7 +1678,7 @@ mod end_paths {
             }
         }
 
-        async fn connect(&mut self) {
+        async fn connect(&mut self) -> Value {
             let (hello, _) = self
                 .ask(json!({ "type": "hello", "protocol": 3, "channel": "beta" }))
                 .await;
@@ -1687,6 +1687,7 @@ mod end_paths {
                 .ask(json!({ "type": "connect", "mnemonic": "m" }))
                 .await;
             assert_eq!(answer["ok"], true, "{answer}");
+            answer
         }
 
         /// Waits for the host's end of the port: how long it took to come.
@@ -1852,6 +1853,119 @@ mod end_paths {
             ended(&at_there),
             "the new session is still open at its exit"
         );
+    }
+
+    /// The longest a disconnect may take when the exit no longer answers:
+    /// the case where a user most wants to leave.
+    const UNANSWERED_WITHIN: Duration = Duration::from_secs(2);
+
+    /// A loopback UDP relay between the client and its exit, which a test
+    /// silences (its socket stays open and every datagram is dropped) or
+    /// removes (its socket closes).
+    struct Relay {
+        addr: SocketAddr,
+        silent: Arc<std::sync::atomic::AtomicBool>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Relay {
+        async fn to(exit: SocketAddr) -> Self {
+            use std::sync::atomic::Ordering::SeqCst;
+            let front = tokio::net::UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("the relay binds");
+            let back = tokio::net::UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("the relay binds");
+            back.connect(exit)
+                .await
+                .expect("the relay reaches the exit");
+            let addr = front.local_addr().expect("the relay's address");
+            let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let quiet = Arc::clone(&silent);
+            let task = tokio::spawn(async move {
+                let mut client = None;
+                let mut up = vec![0u8; 65_535];
+                let mut down = vec![0u8; 65_535];
+                loop {
+                    tokio::select! {
+                        Ok((n, from)) = front.recv_from(&mut up) => {
+                            client = Some(from);
+                            if !quiet.load(SeqCst) {
+                                let _ = back.send(&up[..n]).await;
+                            }
+                        }
+                        Ok(n) = back.recv(&mut down) => {
+                            if let (Some(to), false) = (client, quiet.load(SeqCst)) {
+                                let _ = front.send_to(&down[..n], to).await;
+                            }
+                        }
+                        else => break,
+                    }
+                }
+            });
+            Self { addr, silent, task }
+        }
+
+        fn silence(&self) {
+            self.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn remove(self) {
+            self.task.abort();
+        }
+    }
+
+    /// Connects through a relay, makes the exit stop answering after
+    /// `after`, then disconnects: the answer must come within
+    /// [`UNANSWERED_WITHIN`], with the helper's listener closed by then.
+    fn disconnect_from_an_exit_that_stopped_answering(tag: u8, after: Duration, gone: bool) {
+        let outside = outside();
+        let (mut target, _observed) = outside.block_on(exit(tag));
+        let relay = outside.block_on(Relay::to(target.endpoint));
+        target.endpoint = relay.addr;
+        let backend = DirectBackend::new([target]);
+        let exit = helper_process(&outside, backend, move |mut p, _| async move {
+            let answer = p.connect().await;
+            let socks5: SocketAddr = answer["endpoints"]["socks5"]
+                .as_str()
+                .and_then(|a| a.parse().ok())
+                .expect("the socks5 listener's address");
+            assert!(
+                tokio::net::TcpStream::connect(socks5).await.is_ok(),
+                "the listener is up"
+            );
+            if gone {
+                relay.remove();
+            } else {
+                relay.silence();
+            }
+            tokio::time::sleep(after).await;
+            let (answer, took) = p.ask(json!({ "type": "disconnect" })).await;
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(
+                took < UNANSWERED_WITHIN,
+                "the disconnect answered in {took:?} (exit gone {gone}, silent for {after:?})"
+            );
+            assert!(
+                tokio::net::TcpStream::connect(socks5).await.is_err(),
+                "the listener still accepts once the disconnect answered"
+            );
+            p.close().await;
+        });
+        assert_eq!(exit, HostExit::EndOfStream);
+    }
+
+    #[test]
+    fn a_disconnect_answers_within_its_bound_when_the_exit_went_silent() {
+        disconnect_from_an_exit_that_stopped_answering(0x56, Duration::from_millis(500), false);
+        disconnect_from_an_exit_that_stopped_answering(0x57, Duration::from_secs(8), false);
+    }
+
+    #[test]
+    fn a_disconnect_answers_within_its_bound_when_the_exit_is_gone() {
+        disconnect_from_an_exit_that_stopped_answering(0x58, Duration::from_millis(500), true);
+        disconnect_from_an_exit_that_stopped_answering(0x59, Duration::from_secs(8), true);
     }
 }
 
