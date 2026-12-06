@@ -62,7 +62,7 @@ export class WarrenKeyring {
     return this.mnemonic !== undefined;
   }
 
-  /** Creates a fresh 12-word wallet, persists it encrypted, and unlocks it. */
+  /** Creates a new wallet, persists it encrypted, and unlocks it. */
   async create(password: string): Promise<string> {
     return this.store(generateMnemonic(), password);
   }

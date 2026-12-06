@@ -16,7 +16,7 @@
 // and copy `example/` somewhere stable to pass as EXT_DIR.
 //
 //   pnpm build && pnpm build:example && cp -R example /tmp/warren-ext
-//   WARREN_MNEMONIC="<subscribed 12 words>" REAL_IP="$(curl -s https://checkip.amazonaws.com)" \
+//   WARREN_MNEMONIC="<subscribed recovery phrase>" REAL_IP="$(curl -s https://checkip.amazonaws.com)" \
 //     CHROME_BIN="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" CDP_PORT=9334 \
 //     USER_DATA_DIR=/tmp/warren-brave EXT_DIR=/tmp/warren-ext \
 //     INSTALL_HOST="$PWD/scripts/install-host.mjs" node validate-browser-egress.mjs

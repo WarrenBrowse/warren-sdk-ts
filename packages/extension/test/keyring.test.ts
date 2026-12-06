@@ -32,7 +32,7 @@ describe('WarrenKeyring', () => {
 
     const mnemonic = await kr.create(PASSWORD);
 
-    expect(mnemonic.split(' ')).toHaveLength(12);
+    expect(mnemonic.split(' ')).toHaveLength(24);
     expect(kr.isUnlocked()).toBe(true);
     expect((await kr.getAddress()).startsWith('wb')).toBe(true);
     // The vault is persisted encrypted: the phrase must not appear in cleartext.

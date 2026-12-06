@@ -17,13 +17,19 @@ export class WarrenMnemonicError extends Error {
 }
 
 /**
- * Generates a fresh 12-word English BIP39 mnemonic (128 bits of entropy).
- *
- * 12 words is the Warren standard. The returned phrase is the sole secret of a
- * non-custodial identity; the caller must store it securely and never log it.
+ * Entropy of the phrase a new wallet draws: 256 bits, 24 words, the length the
+ * engine's `NEW_WALLET_PHRASE_WORDS` names on the Rust side. Every reader takes
+ * any valid BIP39 length, so a wallet keeps the phrase it was created with.
+ */
+const NEW_WALLET_ENTROPY_BITS = 256;
+
+/**
+ * Draws the English BIP39 phrase of a new wallet. The returned phrase is the
+ * sole secret of a non-custodial identity; the caller must store it securely
+ * and never log it.
  */
 export function generateMnemonic(): string {
-  return scureGenerateMnemonic(wordlist, 128);
+  return scureGenerateMnemonic(wordlist, NEW_WALLET_ENTROPY_BITS);
 }
 
 /**

@@ -5,7 +5,7 @@
 // the --dts keeps the curated index.d.ts untouched). The mnemonic is read from
 // the environment at runtime and never stored.
 //
-//   WARREN_MNEMONIC="<subscribed 12 words>" node packages/node/native/validate-egress.mjs
+//   WARREN_MNEMONIC="<subscribed recovery phrase>" node packages/node/native/validate-egress.mjs
 
 import net from 'node:net';
 import { ProxyTunnel, WarrenApiClient, apiBaseUrl, verifySignedRelayList } from '../dist/index.js';

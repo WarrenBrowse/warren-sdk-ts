@@ -9,12 +9,22 @@ import {
 } from '../src/index.js';
 
 describe('generateMnemonic', () => {
-  it('produces a valid, unique 12-word mnemonic that derives a wb... address', () => {
+  it('a new wallet draws a valid, unique 24-word mnemonic that derives a wb... address', () => {
     const phrase = generateMnemonic();
-    expect(phrase.split(' ')).toHaveLength(12);
+    expect(phrase.split(' ')).toHaveLength(24);
     expect(generateMnemonic()).not.toBe(phrase);
     const address = encodeAddress(keyPairFromSeed(seedFromMnemonic(phrase)).publicKey);
     expect(address).toMatch(/^wb/);
+  });
+
+  it('a 12-word phrase still opens its wallet', () => {
+    // A wallet created at 12 words, here or on another network, keeps its
+    // phrase whatever a new wallet draws.
+    const twelve =
+      'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+    expect(Buffer.from(seedFromMnemonic(twelve)).toString('hex')).toBe(
+      '5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1',
+    );
   });
 
   it('seedFromMnemonic rejects an invalid phrase', () => {

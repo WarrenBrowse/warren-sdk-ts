@@ -9,7 +9,7 @@
 // Run with the dev-sudoers drop-in installed (see warrend/scripts/dev-sudoers.sh):
 //
 //   sudo -n <warrend> /tmp/warren-it.sock &
-//   WARREN_MNEMONIC="<12 words>" WARREND_SOCK=/tmp/warren-it.sock node validate-warrend.mjs
+//   WARREN_MNEMONIC="<recovery phrase>" WARREND_SOCK=/tmp/warren-it.sock node validate-warrend.mjs
 
 import { WarrendClient, apiBaseUrl } from '../dist/index.js';
 

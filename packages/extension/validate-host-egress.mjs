@@ -9,7 +9,7 @@
 // mnemonic is passed in the connect frame (as the extension vault would) and
 // never stored.
 //
-//   WARREN_MNEMONIC="<subscribed 12 words>" node packages/extension/validate-host-egress.mjs
+//   WARREN_MNEMONIC="<subscribed recovery phrase>" node packages/extension/validate-host-egress.mjs
 
 import { spawn } from 'node:child_process';
 import net from 'node:net';

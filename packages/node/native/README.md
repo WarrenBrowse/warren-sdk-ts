@@ -79,7 +79,7 @@ mnemonic is read from the environment at runtime and never stored.
 
 ```bash
 pnpm -C ../.. build           # build @warrenbrowse/sdk-node (dist/)
-WARREN_MNEMONIC="<subscribed 12 words>" node validate-egress.mjs
+WARREN_MNEMONIC="<subscribed recovery phrase>" node validate-egress.mjs
 ```
 
 Result (production exit, subscribed wallet):

@@ -20,7 +20,7 @@ pnpm build                       # builds the workspace packages
 # (exits and account info, no tunnel).
 cd packages/node/native/warren-napi && npm run build && cd -
 
-WARREN_MNEMONIC="your twelve word bip39 mnemonic ..." \
+WARREN_MNEMONIC="your bip39 recovery phrase ..." \
   pnpm --filter warren-example-vpn-desk start
 ```
 

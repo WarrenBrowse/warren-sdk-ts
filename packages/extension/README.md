@@ -344,7 +344,7 @@ tunnel, then `disconnect`. It reaches the build's channel API unless
 
 ```bash
 WARREN_API_BASE=https://api.beta.warrenbrowse.com \
-  WARREN_MNEMONIC="<subscribed 12 words>" node validate-host-egress.mjs
+  WARREN_MNEMONIC="<subscribed recovery phrase>" node validate-host-egress.mjs
 ```
 
 ## Protocol

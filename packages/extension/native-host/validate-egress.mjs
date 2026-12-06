@@ -10,7 +10,7 @@
 // extension vault sends it. Only the exit's country is printed.
 //
 //   node validate-egress.mjs <path to warren-host>
-//   WARREN_MNEMONIC="<subscribed 12 words>" node validate-egress.mjs <path to warren-host>
+//   WARREN_MNEMONIC="<subscribed recovery phrase>" node validate-egress.mjs <path to warren-host>
 //
 // WARREN_HOST_CALLER overrides the caller origin (default: the beta
 // extension's), WARREN_HOST_CHANNEL the channel named at hello (default beta).
@@ -157,7 +157,7 @@ try {
 
   if (!mnemonic) {
     console.log('\nWARREN_MNEMONIC is not set: stopping before account and connect. Live part:');
-    console.log(`  WARREN_MNEMONIC="<subscribed 12 words>" node ${process.argv[1]} ${bin}`);
+    console.log(`  WARREN_MNEMONIC="<subscribed recovery phrase>" node ${process.argv[1]} ${bin}`);
     host.stdin.end();
     console.log('\nVERDICT: PASS (offline part: framing, hello, verified exit list)');
     process.exit(0);

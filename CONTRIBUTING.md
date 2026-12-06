@@ -84,7 +84,7 @@ The mnemonic is supplied at runtime via the environment and never stored.
 ```bash
 pnpm -C packages/node build
 # Proxy egress through a real exit:
-WARREN_MNEMONIC="<subscribed 12 words>" node packages/node/native/validate-egress.mjs
+WARREN_MNEMONIC="<subscribed recovery phrase>" node packages/node/native/validate-egress.mjs
 # System-VPN IPC against the real warrend daemon (root; see warrend dev-sudoers):
 sudo -n <warrend> /tmp/warren-it.sock &
 WARREN_MNEMONIC="<...>" WARREND_SOCK=/tmp/warren-it.sock node packages/node/native/validate-warrend.mjs

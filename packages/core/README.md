@@ -18,7 +18,7 @@ npm install @warrenbrowse/sdk-core
 
 ### Identity
 
-- `generateMnemonic()` fresh 12-word English BIP39 phrase; `seedFromMnemonic(mnemonic)` BIP39 (full validation: wordlist + checksum, throws `WarrenMnemonicError`; empty passphrase) to the 32-byte seed.
+- `generateMnemonic()` the English BIP39 phrase of a new wallet (24 words); `seedFromMnemonic(mnemonic)` BIP39 (full validation: wordlist + checksum, throws `WarrenMnemonicError`; empty passphrase) to the 32-byte seed.
 - `keyPairFromSeed(seed32)` HKDF-SHA256 (`warren/identity/v1` / `vpn-node-key`) to an Ed25519 keypair; `wipeKeyPair(pair)` zeroizes it.
 - `encodeAddress(publicKey)` / `decodeAddress(address)` Warren SS58 (`wb...`, prefix 13295).
 - `signRequest(seed, method, path, body, timestamp, nonceHex)` and `signWithKeyPair(...)` deterministic Ed25519 request signing; `signatureHeaders(sig)` builds the four `X-Warren-*` headers.

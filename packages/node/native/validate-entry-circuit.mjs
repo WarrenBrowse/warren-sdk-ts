@@ -5,7 +5,7 @@
 // ENTRY relay's endpoint, so a wrong entry endpoint cannot complete the tunnel.
 // We then confirm real TCP egress flows through the resulting circuit.
 //
-//   WARREN_MNEMONIC="<subscribed 12 words>" node packages/node/native/validate-entry-circuit.mjs
+//   WARREN_MNEMONIC="<subscribed recovery phrase>" node packages/node/native/validate-entry-circuit.mjs
 //
 // Optional: WARREN_ENTRY_COUNTRY / WARREN_EXIT_COUNTRY (defaults NL -> DE).
 // Requires a built package (`pnpm -C packages/node build`) and the native addon.
