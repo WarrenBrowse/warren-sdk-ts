@@ -111,6 +111,21 @@ fn map_first_session_error(e: &FirstSessionError) -> napi::Error {
     }
 }
 
+/// [`map_first_session_error`], with the one refusal the cause alone cannot
+/// name: a device revoked from another device of the account stops the
+/// datapath as `NotAuthorized`, as a missing subscription does, and the
+/// client tells the two apart (`WarrenClient::device_revoked`). The helper
+/// answers the same (`first_session_refusal` in its `engine.rs`).
+fn first_session_refusal(e: &FirstSessionError, device_revoked: bool) -> napi::Error {
+    match e {
+        FirstSessionError::Refused(FatalCause::NotAuthorized) if device_revoked => err(
+            "device_revoked",
+            "this device was disconnected from another device of the account",
+        ),
+        _ => map_first_session_error(e),
+    }
+}
+
 /// Reads the platform a device registers as. `other` and anything outside
 /// the registry's closed set are refused: the server would answer 400.
 fn device_platform(name: &str) -> napi::Result<DevicePlatform> {
@@ -658,11 +673,15 @@ impl ConnectedSession {
     /// the background, so a connect resolves once a request sent next is
     /// carried, or rejects with why it cannot be. A `shutdown()` of `slot`
     /// ends the wait at once. The one-shot datapath is up when it returns.
-    async fn first_session(self, slot: &SessionSlot<ConnectedSession>) -> napi::Result<Self> {
+    async fn first_session(
+        self,
+        slot: &SessionSlot<ConnectedSession>,
+        client: &Client,
+    ) -> napi::Result<Self> {
         let settled = match &self.proxy {
             ProxySession::Supervised(handle) => tokio::select! {
                 settled = handle.first_session(warren_sdk::FIRST_SESSION_WITHIN) => {
-                    settled.map_err(|e| map_first_session_error(&e))
+                    settled.map_err(|e| first_session_refusal(&e, client.device_revoked()))
                 }
                 () = slot.shut_down() => Err(err("tunnel", "shut down while connecting")),
             },
@@ -908,7 +927,7 @@ impl WarrenProxy {
         }
 
         let result = match self.build_session(options, state_fn).await {
-            Ok(session) => session.first_session(&self.slot).await,
+            Ok(session) => session.first_session(&self.slot, &self.client).await,
             Err(e) => Err(e),
         };
 
@@ -1639,6 +1658,26 @@ mod tests {
             assert_eq!(got, kind, "{error:?}");
             assert!(!message.is_empty(), "{error:?} says why");
         }
+    }
+
+    /// A device revoked from another device of the account stops the
+    /// datapath as `NotAuthorized`, as a missing subscription does; the
+    /// client tells the two apart, and the binding answers each with the
+    /// helper's code for it (`first_session_refusal` in its `engine.rs`).
+    #[test]
+    fn a_revoked_device_crosses_as_device_revoked_not_as_not_authorized() {
+        let refused = FirstSessionError::Refused(FatalCause::NotAuthorized);
+        let revoked = first_session_refusal(&refused, true).reason;
+        assert!(revoked.starts_with("device_revoked: "), "{revoked}");
+        let unsubscribed = first_session_refusal(&refused, false).reason;
+        assert!(
+            unsubscribed.starts_with("not_authorized: "),
+            "{unsubscribed}"
+        );
+        // Every other cause keeps its own kind, revoked or not.
+        let capped = FirstSessionError::Refused(FatalCause::DeviceLimit);
+        let capped = first_session_refusal(&capped, true).reason;
+        assert!(capped.starts_with("device_limit: "), "{capped}");
     }
 
     fn test_client() -> WarrenClient<NoHttp> {

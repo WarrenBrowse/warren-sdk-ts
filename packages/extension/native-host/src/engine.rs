@@ -640,6 +640,48 @@ impl EngineTunnel {
             .collect();
         Ok((entries, directory.policy))
     }
+
+    /// Keeps `handle` as the live datapath once its first session carries a
+    /// request, and hands back its listeners.
+    async fn go_live(
+        &mut self,
+        handle: SupervisedProxyHandle,
+        pinned: bool,
+        landing: TunnelExit,
+    ) -> Result<Listeners, HostError> {
+        // The proxy dials in the background: answer once a request sent next
+        // is carried, or with why it cannot be. On an error the handle drops
+        // here, which stops the dialling and closes the listeners.
+        handle
+            .first_session(warren_sdk::FIRST_SESSION_WITHIN)
+            .await
+            .map_err(|e| first_session_refusal(&e, self.client.device_revoked()))?;
+        let listeners = Listeners {
+            endpoints: Endpoints {
+                socks5: handle.local_addr().to_string(),
+                http: handle.http_addr().map(|a| a.to_string()),
+            },
+            username: handle.credentials().username().to_owned(),
+            password: Zeroizing::new(handle.credentials().password().to_owned()),
+            exit: Some(landing),
+        };
+        let mut states = handle.watch_state();
+        let on_state = Arc::clone(&self.on_state);
+        let forwarder = tokio::spawn(async move {
+            loop {
+                let state = *states.borrow_and_update();
+                if let Some(state) = map_state(state) {
+                    on_state(state);
+                }
+                if states.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.live = Some((handle, forwarder));
+        self.pinned = pinned;
+        Ok(listeners)
+    }
 }
 
 impl HostTunnel for EngineTunnel {
@@ -702,38 +744,7 @@ impl HostTunnel for EngineTunnel {
                 .await
                 .map_err(|e| map_sdk_error(&e))?,
         };
-        // The proxy dials in the background: answer once a request sent next
-        // is carried, or with why it cannot be. On an error the handle drops
-        // here, which stops the dialling and closes the listeners.
-        handle
-            .first_session(warren_sdk::FIRST_SESSION_WITHIN)
-            .await
-            .map_err(|e| first_session_refusal(&e, self.client.device_revoked()))?;
-        let listeners = Listeners {
-            endpoints: Endpoints {
-                socks5: handle.local_addr().to_string(),
-                http: handle.http_addr().map(|a| a.to_string()),
-            },
-            username: handle.credentials().username().to_owned(),
-            password: Zeroizing::new(handle.credentials().password().to_owned()),
-            exit: Some(landing),
-        };
-        let mut states = handle.watch_state();
-        let on_state = Arc::clone(&self.on_state);
-        let forwarder = tokio::spawn(async move {
-            loop {
-                let state = *states.borrow_and_update();
-                if let Some(state) = map_state(state) {
-                    on_state(state);
-                }
-                if states.changed().await.is_err() {
-                    break;
-                }
-            }
-        });
-        self.live = Some((handle, forwarder));
-        self.pinned = pinned;
-        Ok(listeners)
+        self.go_live(handle, pinned, landing).await
     }
 
     fn own_path(&self) -> Option<OwnPath> {
@@ -758,6 +769,10 @@ impl HostTunnel for EngineTunnel {
         if let Some((handle, forwarder)) = self.live {
             // Stop reporting first: nothing may describe a tunnel that is gone.
             forwarder.abort();
+            // Ends the session at its exit before it returns, on the helper's
+            // multi-thread runtime (main.rs): a session left open there holds
+            // its token serial until the exit's idle timeout, and five such
+            // ends of one wallet within it read as the device limit.
             handle.shutdown();
         }
     }
@@ -1472,6 +1487,371 @@ mod tests {
 
         assert_eq!(refused.code, ErrorCode::Config);
         assert!(!dir.path().join(Channel::Prod.name()).exists());
+    }
+}
+
+#[cfg(test)]
+mod end_paths {
+    //! Every way the helper ends a live tunnel ends its session at the exit
+    //! before the browser reads the answer: a disconnect, the browser closing
+    //! the port, the process asked to stop, and a change of location, which
+    //! the extension makes as a disconnect and a new port (a connect on a
+    //! live session is refused, `session.rs`). A session left open holds its
+    //! token serial at the exit until the idle timeout, and five such ends of
+    //! one wallet within it read as the device limit (2026-12-05).
+    //!
+    //! Each test runs the helper as its process does: `serve` under
+    //! `block_on` on a multi-thread runtime built as `main.rs` builds it, and
+    //! that runtime shut down in the background the moment `serve` returns,
+    //! as the process does right before it exits. The browser and the exits
+    //! run on another runtime, which outlives it. A session ended only in the
+    //! background of a runtime that is about to go stays open at the exit.
+
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::runtime::Runtime;
+    use tokio::sync::oneshot;
+    use warren_test_support::ExitObserver;
+
+    use super::*;
+    use crate::framing;
+    use crate::host::{HostExit, serve};
+
+    /// The longest an end may hold the browser's answer back.
+    const ANSWER_WITHIN: Duration = Duration::from_millis(500);
+    /// How long the exit is given to read an end the helper has made.
+    const SEEN_WITHIN: Duration = Duration::from_millis(300);
+
+    /// The helper's engine tunnel, dialled straight at an in-process exit
+    /// instead of through the signed list, which these tests have no API to
+    /// serve. Its end is the engine tunnel's own.
+    struct DirectTunnel {
+        engine: EngineTunnel,
+        target: VerifiedExit,
+    }
+
+    impl HostTunnel for DirectTunnel {
+        async fn connect(&mut self, _options: ConnectOptions) -> Result<Listeners, HostError> {
+            let config = ProxyConfig {
+                socks5: SocketAddr::from(([127, 0, 0, 1], 0)),
+                http: None,
+                dns_server: None,
+                credentials: None,
+            };
+            let handle = self
+                .engine
+                .client
+                .start_proxy_supervised(&Circuit::SingleHop(self.target.clone()), &config)
+                .await
+                .map_err(|e| map_sdk_error(&e))?;
+            let landing = tunnel_exit(&self.target);
+            self.engine.go_live(handle, false, landing).await
+        }
+
+        async fn shutdown(self) {
+            HostTunnel::shutdown(self.engine).await;
+        }
+    }
+
+    /// Hands each new tunnel the next exit of its list.
+    struct DirectBackend {
+        targets: Mutex<VecDeque<VerifiedExit>>,
+    }
+
+    impl DirectBackend {
+        fn new(targets: impl IntoIterator<Item = VerifiedExit>) -> Self {
+            Self {
+                targets: Mutex::new(targets.into_iter().collect()),
+            }
+        }
+    }
+
+    impl HostBackend for DirectBackend {
+        type Tunnel = DirectTunnel;
+
+        async fn create_tunnel(
+            &self,
+            _mnemonic: Zeroizing<String>,
+            on_state: StateSink,
+            _init: TunnelInit,
+        ) -> Result<DirectTunnel, HostError> {
+            let target = self
+                .targets
+                .lock()
+                .expect("targets lock")
+                .pop_front()
+                .expect("an exit for this tunnel");
+            let (identity, _phrase) = WarrenIdentity::generate();
+            // The in-process exits publish no ML-KEM key and admit the
+            // wallet-signed setup only, so this client opts into both; the
+            // helper's own admits on tokens only (`client_builder`).
+            let client = WarrenClient::builder()
+                .identity(identity)
+                .api_base("https://api.invalid")
+                .allow_any_server_key()
+                .min_suite(warren_sdk::KemSuite::Dhkem)
+                .session_admission(SessionAdmission::TokensOrWallet)
+                .build()
+                .expect("the client builds");
+            Ok(DirectTunnel {
+                engine: EngineTunnel {
+                    client: Arc::new(client),
+                    on_state,
+                    live: None,
+                    pinned: false,
+                },
+                target,
+            })
+        }
+
+        async fn list_exits(&self, _: Option<Channel>) -> Result<Vec<ExitLocation>, HostError> {
+            Ok(Vec::new())
+        }
+
+        async fn account_expiry(
+            &self,
+            _: Zeroizing<String>,
+            _: Option<Channel>,
+        ) -> Result<u64, HostError> {
+            Ok(0)
+        }
+    }
+
+    async fn exit(tag: u8) -> (VerifiedExit, ExitObserver) {
+        let (addr, keys, observed) = warren_test_support::spawn_migratable_multihop_exit(
+            ed25519_dalek::SigningKey::from_bytes(&[tag; 32]),
+            true,
+        )
+        .await;
+        let target = VerifiedExit {
+            exit_id: keys.exit_id,
+            exit_ed25519_pubkey: keys.ed25519_pubkey,
+            exit_x25519_multihop_pubkey: keys.x25519_pubkey,
+            endpoint: addr,
+            endpoint_v6: None,
+            country: "ZZ".to_owned(),
+            asn: 0,
+            city: "Test".to_owned(),
+            weight: 100,
+            dns_disabled: false,
+            cover_domain: None,
+            tcp_fallback: false,
+            edge_cert_sha256: None,
+            exit_mlkem768_pubkey: None,
+        };
+        (target, observed)
+    }
+
+    /// The browser's end of one native messaging port.
+    struct Port {
+        to_host: Option<DuplexStream>,
+        from_host: DuplexStream,
+        next: u64,
+    }
+
+    impl Port {
+        /// Sends `message` and reads its answer, skipping state events.
+        async fn ask(&mut self, mut message: Value) -> (Value, Duration) {
+            self.next += 1;
+            message["id"] = json!(self.next);
+            let frame = framing::encode_frame(&message).expect("a frame");
+            let started = Instant::now();
+            self.to_host
+                .as_mut()
+                .expect("the port is open")
+                .write_all(&frame)
+                .await
+                .expect("the host reads");
+            loop {
+                let payload = framing::read_frame(&mut self.from_host)
+                    .await
+                    .expect("a frame")
+                    .expect("an answer before the end");
+                let answer: Value = serde_json::from_slice(&payload).expect("json");
+                if answer["id"] == json!(self.next) {
+                    return (answer, started.elapsed());
+                }
+            }
+        }
+
+        async fn connect(&mut self) {
+            let (hello, _) = self
+                .ask(json!({ "type": "hello", "protocol": 3, "channel": "beta" }))
+                .await;
+            assert_eq!(hello["ok"], true, "{hello}");
+            let (answer, _) = self
+                .ask(json!({ "type": "connect", "mnemonic": "m" }))
+                .await;
+            assert_eq!(answer["ok"], true, "{answer}");
+        }
+
+        /// Waits for the host's end of the port: how long it took to come.
+        async fn host_end(&mut self) -> Duration {
+            let started = Instant::now();
+            let mut rest = Vec::new();
+            let _ = self.from_host.read_to_end(&mut rest).await;
+            started.elapsed()
+        }
+
+        /// Closes the browser's end and waits for the host's.
+        async fn close(&mut self) -> Duration {
+            drop(self.to_host.take());
+            self.host_end().await
+        }
+    }
+
+    /// The runtime the browser and the exits run on.
+    fn outside() -> Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("the outside runtime")
+    }
+
+    /// One helper process serving one port, driven by `browser` from
+    /// `outside`; `browser` may also send the stop signal. Returns once the
+    /// helper's runtime is shut down and the browser side has finished.
+    fn helper_process<F, Fut>(outside: &Runtime, backend: DirectBackend, browser: F) -> HostExit
+    where
+        F: FnOnce(Port, oneshot::Sender<()>) -> Fut,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let (to_host, host_in) = tokio::io::duplex(64 * 1024);
+        let (host_out, from_host) = tokio::io::duplex(64 * 1024);
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let port = Port {
+            to_host: Some(to_host),
+            from_host,
+            next: 0,
+        };
+        let driver = outside.spawn(browser(port, stop_tx));
+        let stop = async {
+            if stop_rx.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("the helper's runtime");
+        let exit = runtime.block_on(serve(backend, host_in, host_out, stop));
+        runtime.shutdown_background();
+        if let Err(e) = outside.block_on(driver) {
+            if e.is_panic() {
+                std::panic::resume_unwind(e.into_panic());
+            }
+            panic!("the browser side did not run to its end: {e}");
+        }
+        exit
+    }
+
+    /// Whether the exit reads no open session within [`SEEN_WITHIN`].
+    fn ended(observed: &ExitObserver) -> bool {
+        let deadline = Instant::now() + SEEN_WITHIN;
+        while observed.open() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        observed.open() == 0
+    }
+
+    #[test]
+    fn a_disconnect_ends_the_session_at_the_exit_before_it_answers() {
+        let outside = outside();
+        let (target, observed) = outside.block_on(exit(0x51));
+        let watched = observed.clone();
+        let backend = DirectBackend::new([target]);
+        let exit = helper_process(&outside, backend, |mut p, _| async move {
+            p.connect().await;
+            assert_eq!(watched.open(), 1, "one session open at the exit");
+            let (answer, took) = p.ask(json!({ "type": "disconnect" })).await;
+            // Read at the answer itself: the extension closes the port right
+            // after it, and the helper's process ends with the port.
+            assert_eq!(
+                watched.open(),
+                0,
+                "the exit still holds the session when the disconnect answers"
+            );
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(took < ANSWER_WITHIN, "the disconnect answered in {took:?}");
+            p.close().await;
+        });
+        assert_eq!(exit, HostExit::EndOfStream);
+        assert!(ended(&observed), "the session is still open at the exit");
+    }
+
+    #[test]
+    fn the_browser_closing_the_port_ends_the_session_at_the_exit() {
+        let outside = outside();
+        let (target, observed) = outside.block_on(exit(0x52));
+        let watched = observed.clone();
+        let backend = DirectBackend::new([target]);
+        let exit = helper_process(&outside, backend, |mut p, _| async move {
+            p.connect().await;
+            assert_eq!(watched.open(), 1, "one session open at the exit");
+            let took = p.close().await;
+            assert!(took < ANSWER_WITHIN, "the helper took {took:?} to end");
+        });
+        assert_eq!(exit, HostExit::EndOfStream);
+        assert!(ended(&observed), "the session is still open at the exit");
+    }
+
+    #[test]
+    fn a_stop_signal_ends_the_session_at_the_exit() {
+        let outside = outside();
+        let (target, observed) = outside.block_on(exit(0x53));
+        let watched = observed.clone();
+        let backend = DirectBackend::new([target]);
+        let exit = helper_process(&outside, backend, |mut p, stop| async move {
+            p.connect().await;
+            assert_eq!(watched.open(), 1, "one session open at the exit");
+            stop.send(()).expect("the helper listens");
+            let took = p.host_end().await;
+            assert!(took < ANSWER_WITHIN, "the helper took {took:?} to end");
+        });
+        assert_eq!(exit, HostExit::Signalled);
+        assert!(ended(&observed), "the session is still open at the exit");
+    }
+
+    #[test]
+    fn a_change_of_location_ends_the_old_session_before_the_new_one_dials() {
+        let outside = outside();
+        let (here, at_here) = outside.block_on(exit(0x54));
+        let (there, at_there) = outside.block_on(exit(0x55));
+        // The extension's change of location: a disconnect on the live port,
+        // the port closed at once, then a connect on a new port (a new
+        // helper process).
+        let watched = at_here.clone();
+        let backend = DirectBackend::new([here]);
+        let first = helper_process(&outside, backend, |mut p, _| async move {
+            p.connect().await;
+            let (answer, took) = p.ask(json!({ "type": "disconnect" })).await;
+            assert_eq!(watched.open(), 0, "the old session is open at the answer");
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(took < ANSWER_WITHIN, "the disconnect answered in {took:?}");
+            p.close().await;
+        });
+        assert_eq!(first, HostExit::EndOfStream);
+        assert!(
+            ended(&at_here),
+            "the old session is still open at its exit when the new one dials"
+        );
+        let watched = at_there.clone();
+        let backend = DirectBackend::new([there]);
+        let second = helper_process(&outside, backend, |mut p, _| async move {
+            p.connect().await;
+            assert_eq!(watched.open(), 1, "the new session is up");
+            p.close().await;
+        });
+        assert_eq!(second, HostExit::EndOfStream);
+        assert!(
+            ended(&at_there),
+            "the new session is still open at its exit"
+        );
     }
 }
 
