@@ -15,6 +15,28 @@ export {
   type HttpResponse,
 } from './transport.js';
 export { WarrenApiError, type WarrenApiErrorCode } from './errors.js';
+export {
+  AUDIENCE_API,
+  AUDIENCE_FORUM,
+  HEADER_SESSION,
+  HEADER_TAG,
+  MAX_LOGIN_FIELD_LEN,
+  SESSION_RENEW_MARGIN_SECS,
+  SESSION_TTL_SECS,
+  SessionCredential,
+  WarrenAuthV2Error,
+  loginMessage,
+  parseAuthRefusal,
+  parseSessionGrant,
+  requestMessage,
+  sessionHeaders,
+  signLogin,
+  type AuthRefusal,
+  type LoginFields,
+  type LoginRequest,
+  type SessionGrant,
+  type SessionHeaders,
+} from './auth-v2.js';
 export type {
   RegisterAccountRequest,
   RegisterAccountResponse,
