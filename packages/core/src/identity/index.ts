@@ -1,6 +1,11 @@
 export { encodeAddress, decodeAddress, WARREN_SS58_PREFIX } from './ss58.js';
 export { keyPairFromSeed, wipeKeyPair, type WarrenKeyPair } from './derivation.js';
-export { seedFromMnemonic, generateMnemonic, WarrenMnemonicError } from './mnemonic.js';
+export {
+  seedFromMnemonic,
+  generateMnemonic,
+  isPhraseWord,
+  WarrenMnemonicError,
+} from './mnemonic.js';
 export {
   encryptMnemonic,
   decryptMnemonic,

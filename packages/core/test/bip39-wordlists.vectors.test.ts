@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { hexToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
-import { WarrenMnemonicError, keyPairFromSeed, seedFromMnemonic } from '../src/index.js';
+import {
+  WarrenMnemonicError,
+  isPhraseWord,
+  keyPairFromSeed,
+  seedFromMnemonic,
+} from '../src/index.js';
 
 /**
  * Replays vectors/bip39_wordlists_v1.json: a recovery phrase written in any of
@@ -30,5 +35,38 @@ describe('BIP-39 wordlists golden vectors', () => {
     for (const v of vectors.refuse) {
       expect(() => seedFromMnemonic(v.mnemonic), v.name).toThrow(WarrenMnemonicError);
     }
+  });
+
+  it('every word of an accepted phrase is a phrase word, as typed or after NFKD', () => {
+    for (const v of vectors.accept) {
+      const typed: string[] = v.mnemonic.trim().split(/\s+/u);
+      expect(typed.length, v.name).toBe(v.words);
+      for (const word of typed) {
+        expect(isPhraseWord(word), v.name).toBe(true);
+        expect(isPhraseWord(word.normalize('NFKD')), v.name).toBe(true);
+      }
+    }
+  });
+
+  it('a word is judged alone: the words of a phrase refused as a whole can each be phrase words', () => {
+    const mixed = vectors.refuse.find(
+      (v: { name: string }) => v.name === 'english_and_french_words_mixed',
+    );
+    for (const word of mixed.mnemonic.split(/\s+/u)) {
+      expect(isPhraseWord(word)).toBe(true);
+    }
+  });
+
+  it('a word typed without its accents, a misspelling, a blank or two words are not a phrase word', () => {
+    const dropped = vectors.refuse.find(
+      (v: { name: string }) => v.name === 'french_24_accents_dropped',
+    );
+    expect(dropped.mnemonic.split(/\s+/u)).toContain('mineral');
+    expect(isPhraseWord('mineral')).toBe(false);
+    expect(isPhraseWord('minéral')).toBe(true);
+    expect(isPhraseWord('abandn')).toBe(false);
+    expect(isPhraseWord('')).toBe(false);
+    expect(isPhraseWord(' ')).toBe(false);
+    expect(isPhraseWord('abandon about')).toBe(false);
   });
 });

@@ -60,6 +60,28 @@ const READ_ORDER: readonly (readonly string[])[] = [
 ];
 
 /**
+ * The words of every list of `READ_ORDER`, NFKD-normalized as the reader
+ * compares them. Built on first use, since most callers never check a word.
+ */
+let phraseWords: ReadonlySet<string> | undefined;
+
+/**
+ * Whether `word` is a word of any of the ten BIP-39 wordlists, after NFKD,
+ * matched exactly as `seedFromMnemonic` matches it. A screen that takes a
+ * phrase uses it to flag a misspelled word as soon as the word is typed; the
+ * phrase as a whole still needs one list that holds every word and its
+ * checksum. Not a secret, but callers must not log the word either.
+ */
+export function isPhraseWord(word: string): boolean {
+  const normalized = word.normalize('NFKD');
+  if (normalized.length === 0 || /\s/u.test(normalized)) {
+    return false;
+  }
+  phraseWords ??= new Set(READ_ORDER.flatMap((list) => list.map((w) => w.normalize('NFKD'))));
+  return phraseWords.has(normalized);
+}
+
+/**
  * Converts a BIP39 mnemonic to the Warren 32-byte seed.
  *
  * The phrase may be written in any of the ten BIP-39 wordlists: it is
