@@ -8,6 +8,12 @@ export {
   type KeySetAnswer,
 } from './account-keys.js';
 export {
+  revocationMessageV2,
+  verifyRevocationV2,
+  type DeviceRevocationV2,
+  type RevocationV2Verdict,
+} from './revocation-v2.js';
+export {
   ALG_ED25519_LEGACY,
   ALG_MLDSA65_ED25519,
   ALG_SLH_DSA_SHA2_192S,
