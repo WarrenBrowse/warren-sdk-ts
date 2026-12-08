@@ -668,10 +668,9 @@ export class WarrenApiClient {
     } catch (error) {
       throw new WarrenApiError('response', 'invalid session grant', { cause: error });
     }
-    if (state.subject === subject) {
-      state.credential?.dispose();
-      state.credential = credential;
-    }
+    // The session it replaces is not wiped: a call still in flight under it
+    // may need it for its clock retry, and it expires on its own.
+    if (state.subject === subject) state.credential = credential;
     return credential;
   }
 

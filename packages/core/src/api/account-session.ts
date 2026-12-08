@@ -27,11 +27,12 @@ export class AccountSession {
     this.subject = subject;
   }
 
-  /** @internal Forgets `credential` once the API refused it. */
+  /**
+   * @internal Forgets `credential` once the API refused it. Not wiped: a
+   * call still in flight under it may need it to sign its clock retry.
+   */
   drop(credential: SessionCredential): void {
-    if (this.credential !== credential) return;
-    credential.dispose();
-    this.credential = undefined;
+    if (this.credential === credential) this.credential = undefined;
   }
 
   /**
