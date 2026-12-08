@@ -21,6 +21,11 @@ browser and Electron, with no dead weight. The datapath is reused as native code
   Ed25519, SS58, request signing, mnemonic generation), the signed account API
   with the full `/v1/*` endpoint set + anti-censorship host fallback, discovery
   (signed relay list v10 + multi-hop directory v2 verification) and exit selection.
+  Authentication `/v2` (opt-in `authV2`): the account's post-quantum keys from the
+  wallet seed (`key_derivation_v1`), the silent registration of its key set, the
+  composite-signed login and the session tag per request (`account_keys_v1`,
+  `auth_v2`), and the `/v2` device revocation check (`device_revocation_v2`),
+  replayed against the vectors and a fake API, not yet against a real one.
 - **Datapath, Node** (`@warrenbrowse/sdk-node`): proxy mode via the napi-rs engine
   binding (`ProxyTunnel`: exit selection, failover, state events, DAITA, HTTP
   proxy, metrics, NAT-PMP port forwarding, persistent anti-rollback/TOFU via
