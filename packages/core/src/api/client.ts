@@ -83,7 +83,9 @@ export interface WarrenApiClientOptions {
   /**
    * The wallet's `/v2` session, shared by every client of the wallet like
    * {@link serverClock}. Defaults to one of this client's own, forgotten by
-   * {@link WarrenApiClient.dispose}.
+   * {@link WarrenApiClient.dispose}. Share it only between clients of one API
+   * (`baseUrl`) and one `loginDevice`: it is bound to the wallet alone, and a
+   * session sent to another API is a credential that API could replay once.
    */
   accountSession?: AccountSession;
 }

@@ -209,14 +209,20 @@ export function requestMessage(
 
 /** A session as a client holds it. Its key never leaves it. */
 export class SessionCredential {
-  private constructor(
-    private readonly id: string,
-    private readonly key: Uint8Array,
-    /** The audience the session is valid at. */
-    readonly audience: string,
-    /** Unix seconds (server clock) after which the session is refused. */
-    readonly expiresAtUnixSecs: number,
-  ) {}
+  // Runtime-private (#), so no serialization or inspection shows them.
+  readonly #id: string;
+  readonly #key: Uint8Array;
+  /** The audience the session is valid at. */
+  readonly audience: string;
+  /** Unix seconds (server clock) after which the session is refused. */
+  readonly expiresAtUnixSecs: number;
+
+  private constructor(id: string, key: Uint8Array, audience: string, expiresAtUnixSecs: number) {
+    this.#id = id;
+    this.#key = key;
+    this.audience = audience;
+    this.expiresAtUnixSecs = expiresAtUnixSecs;
+  }
 
   /**
    * The credential a grant carries, for `audience`.
@@ -258,8 +264,8 @@ export class SessionCredential {
   ): SessionHeaders {
     const message = requestMessage(this.audience, method, path, timestamp, nonceHex, body);
     return {
-      sessionIdHex: this.id,
-      tagHex: bytesToHex(hmac(sha256, this.key, utf8ToBytes(message))),
+      sessionIdHex: this.#id,
+      tagHex: bytesToHex(hmac(sha256, this.#key, utf8ToBytes(message))),
       timestamp,
       nonceHex,
     };
@@ -267,7 +273,7 @@ export class SessionCredential {
 
   /** Zeroizes the session key. */
   dispose(): void {
-    this.key.fill(0);
+    this.#key.fill(0);
   }
 }
 

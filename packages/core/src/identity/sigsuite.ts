@@ -1,5 +1,5 @@
 import { ed25519 } from '@noble/curves/ed25519';
-import { hkdf } from '@noble/hashes/hkdf';
+import { expand, extract } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, concatBytes, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils';
@@ -116,7 +116,12 @@ export function deriveKeyMaterial(
       ? `warren/${keyClass}/anchor/${text}/v1`
       : `warren/${keyClass}/${text}/v1`,
   );
-  return hkdf(sha256, seed32, salt, info, alg === ALG_MLDSA65_ED25519 ? 64 : 72);
+  // Extract and expand apart so the pseudorandom key, from which every key of
+  // the class derives, is wiped rather than left to the collector.
+  const prk = extract(sha256, seed32, salt);
+  const material = expand(sha256, prk, info, alg === ALG_MLDSA65_ED25519 ? 64 : 72);
+  prk.fill(0);
+  return material;
 }
 
 /** A composite signing key: its 64-byte material, expanded once. */

@@ -64,30 +64,35 @@ export interface KeySetAnswer {
  * {@link AccountKeys.dispose} when done: it zeroizes every secret it holds.
  */
 export class AccountKeys {
-  private readonly pair: WarrenKeyPair;
-  private readonly addressSeed: Uint8Array;
-  private readonly addressPublic: Uint8Array;
-  private readonly loginMaterial: Uint8Array;
-  private readonly anchorMaterial: Uint8Array;
-  private login: CompositeKey | undefined;
-  private anchorPublic: Uint8Array | undefined;
+  // Runtime-private (#), so no serialization or inspection of the object
+  // shows a secret byte.
+  readonly #pair: WarrenKeyPair;
+  readonly #loginMaterial: Uint8Array;
+  readonly #anchorMaterial: Uint8Array;
+  #login: CompositeKey | undefined;
+  #anchorPublic: Uint8Array | undefined;
+  #disposed = false;
 
   private constructor(seed32: Uint8Array) {
-    this.pair = keyPairFromSeed(seed32);
-    this.addressSeed = this.pair.secretKey;
-    this.addressPublic = this.pair.publicKey;
-    this.loginMaterial = deriveKeyMaterial(
+    this.#pair = keyPairFromSeed(seed32);
+    this.#loginMaterial = deriveKeyMaterial(
       seed32,
       ACCOUNT_KEY_CLASS,
       ALG_MLDSA65_ED25519,
       'objects',
     );
-    this.anchorMaterial = deriveKeyMaterial(
+    this.#anchorMaterial = deriveKeyMaterial(
       seed32,
       ACCOUNT_KEY_CLASS,
       ALG_SLH_DSA_SHA2_192S,
       'succession_only',
     );
+  }
+
+  /** The keys, unless {@link dispose} wiped them: a wiped key must never sign. */
+  #live(): this {
+    if (this.#disposed) throw new Error('the account keys were disposed');
+    return this;
   }
 
   /** Derives the account keys of a 32-byte wallet seed, which the caller keeps and wipes. */
@@ -98,7 +103,7 @@ export class AccountKeys {
 
   /** The 32-byte Ed25519 address key. */
   addressPublicKey(): Uint8Array {
-    return this.addressPublic.slice();
+    return this.#pair.publicKey.slice();
   }
 
   /**
@@ -106,32 +111,33 @@ export class AccountKeys {
    * not a copy: {@link dispose} wipes it.
    */
   addressKeyPair(): WarrenKeyPair {
-    return this.pair;
+    return this.#live().#pair;
   }
 
   /** The account's `wb...` address. */
   address(): string {
-    return encodeAddress(this.addressPublic);
+    return encodeAddress(this.#pair.publicKey);
   }
 
-  private loginKey(): CompositeKey {
-    this.login ??= compositeKeyFromMaterial(this.loginMaterial);
-    return this.login;
+  #loginKey(): CompositeKey {
+    this.#login ??= compositeKeyFromMaterial(this.#live().#loginMaterial);
+    return this.#login;
   }
 
   /** The 1984-byte composite login key. */
   loginPublicKey(): Uint8Array {
-    return this.loginKey().publicKey.slice();
+    return this.#loginKey().publicKey.slice();
   }
 
   /** The 48-byte account anchor key. Slow the first time. */
   anchorPublicKey(): Uint8Array {
-    this.anchorPublic ??= anchorPublicKeyFromMaterial(this.anchorMaterial);
-    return this.anchorPublic.slice();
+    this.#anchorPublic ??= anchorPublicKeyFromMaterial(this.#live().#anchorMaterial);
+    return this.#anchorPublic.slice();
   }
 
   /** The key set a registration names: the login key, then the anchor. */
   keySet(): KeySet {
+    this.#live();
     return {
       kind: ACCOUNT_KIND,
       subject: this.address(),
@@ -153,7 +159,7 @@ export class AccountKeys {
    * (fresh CSPRNG bytes when absent).
    */
   signObject(body: Uint8Array, hedge?: Uint8Array): SetEntry {
-    const key = this.loginKey();
+    const key = this.#live().#loginKey();
     return {
       alg: ALG_MLDSA65_ED25519,
       keyId: keyId(ALG_MLDSA65_ED25519, key.publicKey),
@@ -173,18 +179,19 @@ export class AccountKeys {
     const bound = boundMessage(statement);
     const addressEntry: SetEntry = {
       alg: ALG_ED25519_LEGACY,
-      keyId: keyId(ALG_ED25519_LEGACY, this.addressPublic),
-      signature: ed25519.sign(bound, this.addressSeed),
+      keyId: keyId(ALG_ED25519_LEGACY, this.#pair.publicKey),
+      signature: ed25519.sign(bound, this.#pair.secretKey),
     };
     const signed = encodeSigned(statement, [addressEntry, this.signObject(statement, loginHedge)]);
     return { kind: ACCOUNT_KIND, subject: set.subject, statement_hex: bytesToHex(signed) };
   }
 
-  /** Zeroizes every secret the keys hold. Later signing produces garbage, never a leak. */
+  /** Zeroizes every secret the keys hold; signing with them afterwards throws. */
   dispose(): void {
-    this.addressSeed.fill(0);
-    this.loginMaterial.fill(0);
-    this.anchorMaterial.fill(0);
-    if (this.login) wipeCompositeKey(this.login);
+    this.#disposed = true;
+    this.#pair.secretKey.fill(0);
+    this.#loginMaterial.fill(0);
+    this.#anchorMaterial.fill(0);
+    if (this.#login) wipeCompositeKey(this.#login);
   }
 }

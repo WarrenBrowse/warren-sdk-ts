@@ -236,6 +236,17 @@ describe('authentication /v2 session (auth_v2.json)', () => {
     expect(bytesToHex(apiKey)).toBe(session.session_key_hex);
   });
 
+  it('the_session_key_never_shows_in_a_serialization_of_the_credential', () => {
+    const credential = SessionCredential.fromGrant(
+      parseSessionGrant(session.grant_json),
+      AUDIENCE_API,
+    );
+    const shown = JSON.stringify(credential);
+    expect(shown).not.toContain(session.session_key_hex);
+    expect(shown).not.toContain('"key"');
+    expect(Object.keys(credential)).not.toContain('key');
+  });
+
   it('a_grant_with_a_malformed_id_or_key_is_refused', () => {
     const grant = parseSessionGrant(session.grant_json);
     for (const bad of [

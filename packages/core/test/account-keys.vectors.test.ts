@@ -154,4 +154,21 @@ describe('account registration (account_keys_v1.json)', () => {
       ]);
     }
   });
+
+  it('disposed_keys_refuse_to_sign_rather_than_sign_with_wiped_secrets', () => {
+    const keys = keysOf(accountKeys.phrases.twelve_words);
+    keys.dispose();
+    expect(() => keys.registration()).toThrow(/disposed/);
+    expect(() => keys.signObject(new Uint8Array(1))).toThrow(/disposed/);
+    expect(() => keys.addressKeyPair()).toThrow(/disposed/);
+    expect(() => keys.keySet()).toThrow(/disposed/);
+  });
+
+  it('the_secrets_never_show_in_a_serialization_of_the_keys', () => {
+    const keys = keysOf(accountKeys.phrases.twelve_words);
+    keys.loginPublicKey();
+    expect(Object.keys(keys)).toEqual([]);
+    expect(JSON.stringify(keys)).toBe('{}');
+    keys.dispose();
+  });
 });
