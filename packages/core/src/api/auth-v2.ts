@@ -281,6 +281,33 @@ export function sessionHeaders(headers: SessionHeaders): Array<[string, string]>
   ];
 }
 
+/**
+ * The header naming the client and its version on a signed `/v1` request.
+ * The API counts `/v1` authentications per client version, an aggregate that
+ * carries nothing of the holder, to know when `/v1` may be refused.
+ */
+export const HEADER_CLIENT = 'X-Warren-Client';
+
+/** This SDK's version, the `version` of `@warrenbrowse/sdk-core`. */
+export const SDK_VERSION = '0.0.0';
+
+/** The client label a login and {@link HEADER_CLIENT} carry unless the embedding app names itself. */
+export const SDK_CLIENT_LABEL = `warren-sdk-ts/${SDK_VERSION}`;
+
+/**
+ * Whether the API counts `label` under its own name rather than as `other`
+ * (warren-contract `client_label`): a name of 1 to 32 lowercase letters,
+ * digits and dashes, then `/` and a `major.minor.patch` version of numbers of
+ * at most 6 digits, a pre-release or build suffix allowed.
+ */
+export function isCountableClientLabel(label: string): boolean {
+  const slash = label.indexOf('/');
+  if (slash < 0) return false;
+  const name = label.slice(0, slash);
+  const core = label.slice(slash + 1).split(/[-+]/)[0] ?? '';
+  return /^[a-z0-9-]{1,32}$/.test(name) && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(core);
+}
+
 /** The `401` refusals of authentication a client acts on. */
 export type AuthRefusal =
   | 'update_required'

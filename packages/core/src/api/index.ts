@@ -1,4 +1,5 @@
 export { USER_AGENT, WarrenApiClient, type WarrenApiClientOptions } from './client.js';
+export { AccountSession } from './account-session.js';
 export {
   MAX_FORWARD_CORRECTION_SECS,
   SIGNATURE_WINDOW_SECS,
@@ -18,7 +19,11 @@ export { WarrenApiError, type WarrenApiErrorCode } from './errors.js';
 export {
   AUDIENCE_API,
   AUDIENCE_FORUM,
+  HEADER_CLIENT,
   HEADER_SESSION,
+  SDK_CLIENT_LABEL,
+  SDK_VERSION,
+  isCountableClientLabel,
   HEADER_TAG,
   MAX_LOGIN_FIELD_LEN,
   SESSION_RENEW_MARGIN_SECS,

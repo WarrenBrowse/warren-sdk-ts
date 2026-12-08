@@ -1,6 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils';
-import { keyPairFromSeed } from './derivation.js';
+import { type WarrenKeyPair, keyPairFromSeed } from './derivation.js';
 import {
   ALG_ED25519_LEGACY,
   ALG_MLDSA65_ED25519,
@@ -64,6 +64,7 @@ export interface KeySetAnswer {
  * {@link AccountKeys.dispose} when done: it zeroizes every secret it holds.
  */
 export class AccountKeys {
+  private readonly pair: WarrenKeyPair;
   private readonly addressSeed: Uint8Array;
   private readonly addressPublic: Uint8Array;
   private readonly loginMaterial: Uint8Array;
@@ -72,9 +73,9 @@ export class AccountKeys {
   private anchorPublic: Uint8Array | undefined;
 
   private constructor(seed32: Uint8Array) {
-    const pair = keyPairFromSeed(seed32);
-    this.addressSeed = pair.secretKey;
-    this.addressPublic = pair.publicKey;
+    this.pair = keyPairFromSeed(seed32);
+    this.addressSeed = this.pair.secretKey;
+    this.addressPublic = this.pair.publicKey;
     this.loginMaterial = deriveKeyMaterial(
       seed32,
       ACCOUNT_KEY_CLASS,
@@ -98,6 +99,14 @@ export class AccountKeys {
   /** The 32-byte Ed25519 address key. */
   addressPublicKey(): Uint8Array {
     return this.addressPublic.slice();
+  }
+
+  /**
+   * The Ed25519 address key pair that signs `/v1` requests. The pair itself,
+   * not a copy: {@link dispose} wipes it.
+   */
+  addressKeyPair(): WarrenKeyPair {
+    return this.pair;
   }
 
   /** The account's `wb...` address. */

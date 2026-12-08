@@ -6,8 +6,20 @@ import type {
   TokenIssuerDirectory,
   TokenTransport,
 } from '../edge/token-acquire.js';
-import { type WarrenKeyPair, keyPairFromSeed, wipeKeyPair } from '../identity/derivation.js';
+import { ACCOUNT_KIND, AccountKeys } from '../identity/account-keys.js';
 import { signWithKeyPair, signatureHeaders } from '../identity/signing.js';
+import { AccountSession } from './account-session.js';
+import {
+  AUDIENCE_API,
+  HEADER_CLIENT,
+  SDK_CLIENT_LABEL,
+  SessionCredential,
+  isCountableClientLabel,
+  parseAuthRefusal,
+  parseSessionGrant,
+  sessionHeaders,
+  signLogin,
+} from './auth-v2.js';
 import { SIGNATURE_WINDOW_SECS, ServerClock, clockOffsetSecs } from './clock.js';
 import type * as dto from './dto.js';
 import { WarrenApiError } from './errors.js';
@@ -47,6 +59,43 @@ export interface WarrenApiClientOptions {
    * reads corrects them all. Defaults to a clock of this client's own.
    */
   serverClock?: ServerClock;
+  /**
+   * Authenticate signed calls under authentication `/v2`, as warren-sdk-rs
+   * `with_auth_v2` does: the first signed call logs in (`POST
+   * /v2/auth/login`) with the account's composite key, registering the
+   * account's key set first when the API says it holds none (`POST
+   * /v2/keys/register`), then every signed call carries the session's tag
+   * instead of the `/v1` signature. The session is renewed
+   * `SESSION_RENEW_MARGIN_SECS` before it ends, and once more on a
+   * `session_expired` refusal. An API without `/v2` (a `404`), or one that
+   * refuses the registration, leaves the client on `/v1` while its
+   * {@link accountSession} lives, and a later start asks again. Off by default.
+   */
+  authV2?: boolean;
+  /**
+   * `<name>/<semver>` naming the embedding app in a login and in the
+   * `X-Warren-Client` header of a `/v1` call. A label the API would count as
+   * `other` is ignored for `warren-sdk-ts/<version>`.
+   */
+  clientLabel?: string;
+  /** This install's device id: the `/v2` session is bound to it, so revoking the device ends it. */
+  loginDevice?: dto.DeviceId;
+  /**
+   * The wallet's `/v2` session, shared by every client of the wallet like
+   * {@link serverClock}. Defaults to one of this client's own, forgotten by
+   * {@link WarrenApiClient.dispose}.
+   */
+  accountSession?: AccountSession;
+}
+
+const LOGIN_PATH = '/v2/auth/login';
+const REGISTER_PATH = '/v2/keys/register';
+
+/** A label the API counts by name and a login field takes (printable ASCII, no space). */
+function usableClientLabel(label: string | undefined): string {
+  return label !== undefined && isCountableClientLabel(label) && /^[\x21-\x7e]{1,128}$/.test(label)
+    ? label
+    : SDK_CLIENT_LABEL;
 }
 
 /** Replaces the hostname of a base URL, preserving scheme, explicit port and path. */
@@ -92,6 +141,20 @@ function stampFitsTheWindow(res: HttpResponse, stamp: number): boolean {
 
 function stampOffset(res: HttpResponse, stamp: number): number | undefined {
   return res.date === undefined ? undefined : clockOffsetSecs(res.date, stamp);
+}
+
+/**
+ * Types the `401 {"error":"update_required"}` a signed call is refused with
+ * once the account authenticates only under `/v2`: the user has to update the
+ * app. Any other answer passes through.
+ */
+function refuseUpdate(res: HttpResponse): HttpResponse {
+  if (parseAuthRefusal(res) !== 'update_required') return res;
+  throw new WarrenApiError(
+    'update_required',
+    'this account now signs in with its post-quantum key: update the app',
+    { status: 401 },
+  );
 }
 
 const DEVICES_PATH = '/v1/devices';
@@ -145,9 +208,14 @@ export class WarrenApiClient {
   private readonly baseUrl: string;
   private readonly transport: HttpTransport;
   private readonly alternativeHosts: readonly string[];
-  private keyPair: WarrenKeyPair | undefined;
+  private keys: AccountKeys | undefined;
   private readonly now: () => number;
   private readonly nonce: () => string;
+  private readonly authV2: boolean;
+  private readonly clientLabel: string;
+  private readonly loginDevice: dto.DeviceId | undefined;
+  private readonly accountSession: AccountSession;
+  private readonly ownsAccountSession: boolean;
   /** The server clock signed requests are stamped with. */
   readonly serverClock: ServerClock;
 
@@ -155,21 +223,28 @@ export class WarrenApiClient {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.transport = options.transport ?? fetchTransport();
     this.alternativeHosts = options.alternativeHosts ?? [];
-    this.keyPair = options.seed ? keyPairFromSeed(options.seed) : undefined;
+    this.keys = options.seed ? AccountKeys.fromWalletSeed(options.seed) : undefined;
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     this.nonce = options.nonce ?? randomNonceHex;
     this.serverClock = options.serverClock ?? new ServerClock();
+    this.authV2 = options.authV2 ?? false;
+    this.clientLabel = usableClientLabel(options.clientLabel);
+    this.loginDevice = options.loginDevice;
+    this.ownsAccountSession = options.accountSession === undefined;
+    this.accountSession = options.accountSession ?? new AccountSession();
   }
 
   /**
-   * Zeroizes the client's signing key. Signed calls afterwards throw
-   * `no_identity`; unsigned calls keep working.
+   * Zeroizes the client's signing keys, and forgets its `/v2` session unless
+   * it was handed a shared one. Signed calls afterwards throw `no_identity`;
+   * unsigned calls keep working.
    */
   dispose(): void {
-    if (this.keyPair) {
-      wipeKeyPair(this.keyPair);
-      this.keyPair = undefined;
+    if (this.keys) {
+      this.keys.dispose();
+      this.keys = undefined;
     }
+    if (this.ownsAccountSession) this.accountSession.clear();
   }
 
   /** `GET /v1/exits` (unsigned). Returns the raw server-signed relay list JSON. */
@@ -449,6 +524,10 @@ export class WarrenApiClient {
    * further ahead than the forward bound, a refusal with no `Date`) it throws
    * `clock_skew` at once. Any other `401` is returned as it came, so a bad key
    * costs one request, not two.
+   *
+   * Under `/v2` the signed call carries the session's tag; a `session_expired`
+   * refusal costs one login and the call again, never more. A `401
+   * update_required` throws `update_required` on either rule.
    */
   private async request(
     method: string,
@@ -456,14 +535,177 @@ export class WarrenApiClient {
     opts: { body?: string; signed: boolean },
   ): Promise<HttpResponse> {
     const body = opts.body ?? '';
-    const first = this.buildHeaders(method, path, body, opts.signed);
-    const res = await this.sendToFirstHostThatAnswers(method, path, body, first.headers);
-    if (!opts.signed || !this.refusedForTheClock(res, first.stamp)) return res;
-    const retry = this.buildHeaders(method, path, body, true);
-    if (!stampFitsTheWindow(res, retry.stamp)) throw this.clockSkew(res);
-    const retried = await this.sendToFirstHostThatAnswers(method, path, body, retry.headers);
-    if (this.refusedForTheClock(retried, retry.stamp)) throw this.clockSkew(retried);
+    if (!opts.signed) {
+      return this.sendToFirstHostThatAnswers(method, path, body, this.baseHeaders(body));
+    }
+    const keys = this.requireKeys();
+    const session = await this.sessionFor(keys);
+    if (session === undefined) return refuseUpdate(await this.v1Request(keys, method, path, body));
+    const res = await this.sessionRequest(session, method, path, body);
+    if (parseAuthRefusal(res) !== 'session_expired') return refuseUpdate(res);
+    this.accountSession.drop(session);
+    const fresh = await this.sessionFor(keys);
+    if (fresh === undefined) return refuseUpdate(await this.v1Request(keys, method, path, body));
+    return refuseUpdate(await this.sessionRequest(fresh, method, path, body));
+  }
+
+  private requireKeys(): AccountKeys {
+    if (!this.keys) {
+      throw new WarrenApiError('no_identity', 'signed request requires an identity seed');
+    }
+    return this.keys;
+  }
+
+  /** A `/v1` call signed by the address key, naming the client and its version. */
+  private v1Request(
+    keys: AccountKeys,
+    method: string,
+    path: string,
+    body: string,
+  ): Promise<HttpResponse> {
+    return this.stamped(method, path, (stamp) => {
+      const headers = this.baseHeaders(body);
+      headers[HEADER_CLIENT] = this.clientLabel;
+      const sig = signWithKeyPair(keys.addressKeyPair(), method, path, body, stamp, this.nonce());
+      for (const [name, value] of signatureHeaders(sig)) headers[name] = value;
+      return { headers, body };
+    });
+  }
+
+  /** A call under the `/v2` session: its id and its key's tag, no signature. */
+  private sessionRequest(
+    session: SessionCredential,
+    method: string,
+    path: string,
+    body: string,
+  ): Promise<HttpResponse> {
+    return this.stamped(method, path, (stamp) => {
+      const headers = this.baseHeaders(body);
+      const signed = session.signRequest(method, path, body, stamp, this.nonce());
+      for (const [name, value] of sessionHeaders(signed)) headers[name] = value;
+      return { headers, body };
+    });
+  }
+
+  /**
+   * Sends what `build` makes for a stamp of the server clock, and once more
+   * for a new stamp when a `401` refuses the first one for the clock.
+   */
+  private async stamped(
+    method: string,
+    path: string,
+    build: (stamp: number) => { headers: Record<string, string>; body: string },
+  ): Promise<HttpResponse> {
+    const firstStamp = this.stampNow();
+    const first = build(firstStamp);
+    const res = await this.sendToFirstHostThatAnswers(method, path, first.body, first.headers);
+    if (!this.refusedForTheClock(res, firstStamp)) return res;
+    const retryStamp = this.stampNow();
+    if (!stampFitsTheWindow(res, retryStamp)) throw this.clockSkew(res);
+    const retry = build(retryStamp);
+    const retried = await this.sendToFirstHostThatAnswers(method, path, retry.body, retry.headers);
+    if (this.refusedForTheClock(retried, retryStamp)) throw this.clockSkew(retried);
     return retried;
+  }
+
+  private stampNow(): number {
+    const deviceNow = this.now();
+    if (!Number.isSafeInteger(deviceNow) || deviceNow < 0) {
+      throw new WarrenApiError('bad_clock', 'system clock is not a valid unix time');
+    }
+    return this.serverClock.stamp(deviceNow);
+  }
+
+  /**
+   * The session the next signed call runs under, logging in first when there
+   * is none or it ends within `SESSION_RENEW_MARGIN_SECS`; `undefined` when
+   * the call goes out under `/v1`. Calls that arrive during a login wait for
+   * it rather than signing one of their own.
+   */
+  private async sessionFor(keys: AccountKeys): Promise<SessionCredential | undefined> {
+    if (!this.authV2) return undefined;
+    const state = this.accountSession;
+    state.bind(keys.address());
+    if (state.v1Only) return undefined;
+    const held = state.credential;
+    if (held !== undefined && !held.needsRenewal(this.stampNow())) return held;
+    if (state.pending === undefined) {
+      const pending: Promise<SessionCredential | undefined> = this.logIn(keys, state).finally(
+        () => {
+          if (state.pending === pending) state.pending = undefined;
+        },
+      );
+      state.pending = pending;
+    }
+    return state.pending;
+  }
+
+  /**
+   * Logs in, registering the account's key set first when the API says it
+   * holds none. Settles on `/v1` for an API without `/v2` and for a
+   * registration it refuses: the account then stays as it was.
+   */
+  private async logIn(
+    keys: AccountKeys,
+    state: AccountSession,
+  ): Promise<SessionCredential | undefined> {
+    const subject = keys.address();
+    const settleOnV1 = () => {
+      if (state.subject === subject) state.v1Only = true;
+      return undefined;
+    };
+    let res = await this.postLogin(keys);
+    if (res.status === 404) return settleOnV1();
+    if (parseAuthRefusal(res) === 'not_registered') {
+      if (!(await this.registerKeys(keys))) return settleOnV1();
+      res = await this.postLogin(keys);
+      if (res.status === 404) return settleOnV1();
+    }
+    const granted = this.expectOk(refuseUpdate(res));
+    let credential: SessionCredential;
+    try {
+      credential = SessionCredential.fromGrant(parseSessionGrant(granted.body), AUDIENCE_API);
+    } catch (error) {
+      throw new WarrenApiError('response', 'invalid session grant', { cause: error });
+    }
+    if (state.subject === subject) {
+      state.credential?.dispose();
+      state.credential = credential;
+    }
+    return credential;
+  }
+
+  /** `POST /v2/auth/login`: the composite signs one login for the API, stamped with the server clock. */
+  private postLogin(keys: AccountKeys): Promise<HttpResponse> {
+    return this.stamped('POST', LOGIN_PATH, (timestamp) => {
+      const login = signLogin(keys, {
+        kind: ACCOUNT_KIND,
+        subject: keys.address(),
+        ...(this.loginDevice !== undefined ? { deviceId: this.loginDevice } : {}),
+        audience: AUDIENCE_API,
+        timestamp,
+        nonceHex: this.nonce(),
+        client: this.clientLabel,
+      });
+      const body = JSON.stringify(login);
+      return { headers: this.baseHeaders(body), body };
+    });
+  }
+
+  /**
+   * `POST /v2/keys/register`: generation 1 of the account's key set, signed
+   * by the address key and by the login key. A `2xx` and a `409` (a key set
+   * already registered) both mean the account holds one.
+   */
+  private async registerKeys(keys: AccountKeys): Promise<boolean> {
+    const body = JSON.stringify(keys.registration());
+    const res = await this.sendToFirstHostThatAnswers(
+      'POST',
+      REGISTER_PATH,
+      body,
+      this.baseHeaders(body),
+    );
+    return res.status === 409 || (res.status >= 200 && res.status < 300);
   }
 
   /** Whether `res` is a `401` refusing `stamp` for the clock, after learning
@@ -515,31 +757,13 @@ export class WarrenApiClient {
     });
   }
 
-  private buildHeaders(
-    method: string,
-    path: string,
-    body: string,
-    signed: boolean,
-  ): { headers: Record<string, string>; stamp: number } {
+  private baseHeaders(body: string): Record<string, string> {
     const headers: Record<string, string> = {
       accept: 'application/json',
       'user-agent': USER_AGENT,
     };
     if (body.length > 0) headers['content-type'] = 'application/json';
-    if (signed) {
-      if (!this.keyPair) {
-        throw new WarrenApiError('no_identity', 'signed request requires an identity seed');
-      }
-      const deviceNow = this.now();
-      if (!Number.isSafeInteger(deviceNow) || deviceNow < 0) {
-        throw new WarrenApiError('bad_clock', 'system clock is not a valid unix time');
-      }
-      const timestamp = this.serverClock.stamp(deviceNow);
-      const sig = signWithKeyPair(this.keyPair, method, path, body, timestamp, this.nonce());
-      for (const [name, value] of signatureHeaders(sig)) headers[name] = value;
-      return { headers, stamp: timestamp };
-    }
-    return { headers, stamp: 0 };
+    return headers;
   }
 
   private candidates(path: string): Array<{ url: string; useSni: boolean }> {

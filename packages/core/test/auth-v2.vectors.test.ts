@@ -11,12 +11,14 @@ import {
   type AnchorKey,
   HEADER_SESSION,
   HEADER_TAG,
+  SDK_CLIENT_LABEL,
   SESSION_RENEW_MARGIN_SECS,
   SESSION_TTL_SECS,
   SessionCredential,
   WarrenAuthV2Error,
   coversLoginRow,
   entriesFromJson,
+  isCountableClientLabel,
   loginMessage,
   parseAuthRefusal,
   parseSessionGrant,
@@ -268,5 +270,13 @@ describe('authentication /v2 session (auth_v2.json)', () => {
     }
     expect(parseAuthRefusal({ status: 403, body: '{"error":"update_required"}' })).toBeUndefined();
     expect(parseAuthRefusal({ status: 401, body: 'nope' })).toBeUndefined();
+  });
+
+  it('a_client_label_is_countable_exactly_when_the_server_counts_it_by_name', () => {
+    expect(auth.client_labels.length).toBe(7);
+    for (const { client, label } of auth.client_labels) {
+      expect([client, isCountableClientLabel(client)]).toEqual([client, label !== 'other']);
+    }
+    expect(isCountableClientLabel(SDK_CLIENT_LABEL)).toBe(true);
   });
 });

@@ -21,6 +21,13 @@ export type WarrenApiErrorCode =
    */
   | 'clock_skew'
   /**
+   * The account authenticates only under `/v2` now and this client signed
+   * under `/v1` (`401 {"error":"update_required"}`): the user has to update
+   * the app. Render it as "Update required" (wording key
+   * `account_update_required`).
+   */
+  | 'update_required'
+  /**
    * The device a registration, an issuance or a device route named was
    * revoked from another device of the account (`403
    * {"error":"device_revoked"}`). The client disconnects and forgets its
