@@ -3006,7 +3006,6 @@ dependencies = [
 name = "warren-identity"
 version = "0.0.1"
 dependencies = [
- "bip39",
  "ed25519-dalek",
  "thiserror",
  "warren-contract",
@@ -3023,7 +3022,7 @@ dependencies = [
 
 [[package]]
 name = "warren-native-host"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ed25519-dalek",
  "futures-util",
@@ -3184,6 +3183,7 @@ dependencies = [
  "ed25519-dalek",
  "rand_core 0.9.5",
  "rustls",
+ "socket2",
  "thiserror",
  "tokio",
  "tracing",
@@ -3293,7 +3293,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-natpmp-server"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=f34ac6dba817f74182631e499e1eaa70ba60fef2#f34ac6dba817f74182631e499e1eaa70ba60fef2"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=c1d52ed6c410a20312a27999b321a1d5c3892e14#c1d52ed6c410a20312a27999b321a1d5c3892e14"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3350,7 +3350,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-systool"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=f34ac6dba817f74182631e499e1eaa70ba60fef2#f34ac6dba817f74182631e499e1eaa70ba60fef2"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=c1d52ed6c410a20312a27999b321a1d5c3892e14#c1d52ed6c410a20312a27999b321a1d5c3892e14"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
