@@ -3,7 +3,16 @@ import {
   generateMnemonic as scureGenerateMnemonic,
   validateMnemonic,
 } from '@scure/bip39';
+import { wordlist as czech } from '@scure/bip39/wordlists/czech';
 import { wordlist } from '@scure/bip39/wordlists/english';
+import { wordlist as french } from '@scure/bip39/wordlists/french';
+import { wordlist as italian } from '@scure/bip39/wordlists/italian';
+import { wordlist as japanese } from '@scure/bip39/wordlists/japanese';
+import { wordlist as korean } from '@scure/bip39/wordlists/korean';
+import { wordlist as portuguese } from '@scure/bip39/wordlists/portuguese';
+import { wordlist as simplifiedChinese } from '@scure/bip39/wordlists/simplified-chinese';
+import { wordlist as spanish } from '@scure/bip39/wordlists/spanish';
+import { wordlist as traditionalChinese } from '@scure/bip39/wordlists/traditional-chinese';
 
 /**
  * A BIP39 mnemonic that failed validation (unknown word, wrong word count, or
@@ -33,7 +42,32 @@ export function generateMnemonic(): string {
 }
 
 /**
- * Converts a BIP39 mnemonic (English wordlist) to the Warren 32-byte seed.
+ * The order a reader tries the BIP-39 wordlists in, English first, as the
+ * engine's `READ_ORDER` on the Rust side. Fixed rather than detected: an English
+ * phrase can be made of words another list holds too.
+ */
+const READ_ORDER: readonly (readonly string[])[] = [
+  wordlist,
+  simplifiedChinese,
+  traditionalChinese,
+  czech,
+  french,
+  italian,
+  japanese,
+  korean,
+  portuguese,
+  spanish,
+];
+
+/**
+ * Converts a BIP39 mnemonic to the Warren 32-byte seed.
+ *
+ * The phrase may be written in any of the ten BIP-39 wordlists: it is
+ * NFKD-normalized and split on whitespace (U+3000 included), and the first list
+ * of `READ_ORDER` that holds every word with a valid checksum reads it. Words
+ * match exactly after NFKD, accents included. The seed is taken from the phrase
+ * text, so it does not depend on which list matched and an English phrase keeps
+ * the seed it always had. `vectors/bip39_wordlists_v1.json` pins the rule.
  *
  * A BIP39 seed is natively 64 bytes (PBKDF2-SHA512, empty passphrase). Warren
  * keeps only the first 32 and feeds them to the HKDF key derivation. The empty
@@ -48,8 +82,8 @@ export function generateMnemonic(): string {
  * user backed up, where the Rust SDK rejects it.
  */
 export function seedFromMnemonic(mnemonic: string): Uint8Array {
-  const normalized = mnemonic.normalize('NFKD');
-  if (!validateMnemonic(normalized, wordlist)) {
+  const normalized = mnemonic.normalize('NFKD').trim().split(/\s+/u).join(' ');
+  if (!READ_ORDER.some((list) => validateMnemonic(normalized, list as string[]))) {
     throw new WarrenMnemonicError();
   }
   const seed64 = mnemonicToSeedSync(normalized, '');
