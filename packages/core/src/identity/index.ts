@@ -20,7 +20,7 @@ export {
   SUITE_FROZEN_FORMATS,
   SUITE_WALLET,
   WarrenSigSuiteError,
-  type AnchorKey,
+  type KeySetKey,
   type JsonSetEntry,
   type KeyPurpose,
   type SetEntry,

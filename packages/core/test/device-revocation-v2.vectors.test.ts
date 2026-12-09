@@ -4,8 +4,8 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
 import {
   AccountKeys,
-  type AnchorKey,
   type KeySet,
+  type KeySetKey,
   decodeAddress,
   parseDeviceId,
   revocationMessageV2,
@@ -33,9 +33,9 @@ function keySetOf(v: {
     accountId: decodeAddress(v.subject),
     generation: v.generation,
     keys: v.keys.map(
-      (k): AnchorKey => ({
+      (k): KeySetKey => ({
         alg: SUITES[k.alg]!,
-        purpose: k.purpose as AnchorKey['purpose'],
+        purpose: k.purpose as KeySetKey['purpose'],
         publicKey: hexToBytes(k.public_key_hex),
       }),
     ),

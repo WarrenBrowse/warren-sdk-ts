@@ -74,7 +74,7 @@ export type KeyPurpose = 'objects' | 'succession_only';
 const PURPOSE_IDS: Readonly<Record<KeyPurpose, number>> = { objects: 0, succession_only: 1 };
 
 /** One public key of a key set. */
-export interface AnchorKey {
+export interface KeySetKey {
   readonly alg: number;
   readonly purpose: KeyPurpose;
   readonly publicKey: Uint8Array;
@@ -337,7 +337,7 @@ function readSet(r: Reader): SetEntry[] {
 export function encodeStatement(
   subject: Uint8Array,
   generation: number,
-  keys: readonly AnchorKey[],
+  keys: readonly KeySetKey[],
 ): Uint8Array {
   return concatBytes(
     SUCCESSION_DOMAIN,
@@ -356,7 +356,7 @@ export function encodeStatement(
 export interface Statement {
   readonly subject: Uint8Array;
   readonly generation: number;
-  readonly keys: readonly AnchorKey[];
+  readonly keys: readonly KeySetKey[];
 }
 
 /** Decodes a statement body. @throws WarrenSigSuiteError for bytes a reader refuses. */
@@ -367,7 +367,7 @@ export function decodeStatement(body: Uint8Array): Statement {
   const r = new Reader(body.subarray(SUCCESSION_DOMAIN.length));
   const subject = r.bytes();
   const generation = r.varint(64);
-  const keys: AnchorKey[] = [];
+  const keys: KeySetKey[] = [];
   const count = r.varint(64);
   for (let i = 0; i < count; i++) {
     const alg = r.varint(16);
@@ -468,7 +468,7 @@ function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
  * post-quantum and a classical family); no other suite is accepted there.
  */
 export function coversLoginRow(
-  keys: readonly AnchorKey[],
+  keys: readonly KeySetKey[],
   body: Uint8Array,
   entries: readonly SetEntry[],
 ): boolean {

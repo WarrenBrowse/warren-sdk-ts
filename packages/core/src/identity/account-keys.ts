@@ -1,9 +1,9 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils';
 import {
-  type AnchorKey,
   type CompositeKey,
   HOLDER_SEED_LEN,
+  type KeySetKey,
   SUITE_ACCOUNT_HASH_ANCHOR,
   SUITE_FROZEN_FORMATS,
   SUITE_WALLET,
@@ -38,7 +38,7 @@ export interface KeySet {
   /** The 32 bytes the address carries. */
   readonly accountId: Uint8Array;
   readonly generation: number;
-  readonly keys: readonly AnchorKey[];
+  readonly keys: readonly KeySetKey[];
 }
 
 /** `POST /v2/keys/register` and `POST /v2/keys/succession` body. */

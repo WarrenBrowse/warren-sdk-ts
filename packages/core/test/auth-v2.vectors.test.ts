@@ -8,9 +8,9 @@ import {
   AUDIENCE_API,
   AUDIENCE_FORUM,
   AccountKeys,
-  type AnchorKey,
   HEADER_SESSION,
   HEADER_TAG,
+  type KeySetKey,
   SDK_CLIENT_LABEL,
   SESSION_RENEW_MARGIN_SECS,
   SESSION_TTL_SECS,
@@ -48,7 +48,7 @@ function base64url(bytes: Uint8Array): string {
 
 function anchorKeys(keySet: {
   keys: { alg: string; purpose: string; public_key_hex: string }[];
-}): AnchorKey[] {
+}): KeySetKey[] {
   const ids: Record<string, number> = {
     mldsa65_ed25519_sha512: 2,
     mldsa87_ecdsa_p384_sha512: 3,
@@ -56,7 +56,7 @@ function anchorKeys(keySet: {
   };
   return keySet.keys.map((k) => ({
     alg: ids[k.alg]!,
-    purpose: k.purpose as AnchorKey['purpose'],
+    purpose: k.purpose as KeySetKey['purpose'],
     publicKey: hexToBytes(k.public_key_hex),
   }));
 }

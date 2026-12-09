@@ -11,7 +11,7 @@ import {
 } from '../src/crypto/sigsuite.js';
 import {
   AccountKeys,
-  type AnchorKey,
+  type KeySetKey,
   type SetEntry,
   boundMessage,
   coversLoginRow,
@@ -96,7 +96,7 @@ function verifyAccountRegistration(subject: string, signedHex: string): string |
   return null;
 }
 
-function keysetAccountId(keys: readonly AnchorKey[]): Uint8Array {
+function keysetAccountId(keys: readonly KeySetKey[]): Uint8Array {
   return sha256(
     concatBytes(utf8ToBytes('warren/account-id/v2'), encodeStatement(new Uint8Array(0), 1, keys)),
   );
