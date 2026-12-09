@@ -2,9 +2,12 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  type HttpTransport,
   MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL,
   SERVER_PUBKEYS_HEX_BY_CHANNEL,
   UnprovisionedAnchorError,
+  WarrenApiClient,
+  WarrenEnvelopeError,
   parseDeviceIdentity,
 } from '@warrenbrowse/sdk-core';
 import type {
@@ -15,7 +18,7 @@ import type {
   ProxyMetrics,
 } from '@warrenbrowse/sdk-node';
 import { describe, expect, it } from 'vitest';
-import { hostTunnelFactory, resolveServerPins } from '../src/host/run.js';
+import { hostRelayList, hostTunnelFactory, resolveServerPins } from '../src/host/run.js';
 import { HostSession } from '../src/host/session.js';
 import { EXTENSION_PROTOCOL_VERSION, type HostMessage } from '../src/protocol.js';
 
@@ -160,5 +163,72 @@ describe('the Node host server pin', () => {
     expect(resolveServerPins({ serverPubkeyPin: 'ab'.repeat(32) }, 'prod')).toEqual([
       'ab'.repeat(32),
     ]);
+  });
+});
+
+describe('the Node host relay list', () => {
+  const legacy = (() => {
+    const vector = JSON.parse(
+      readFileSync(new URL('../../../vectors/relays.json', import.meta.url), 'utf8'),
+    ) as { signed_json: unknown };
+    return typeof vector.signed_json === 'string'
+      ? vector.signed_json
+      : JSON.stringify(vector.signed_json);
+  })();
+  const legacyPin = (JSON.parse(legacy) as { server_pubkey_hex: string }).server_pubkey_hex;
+
+  function api(routes: Record<string, { status: number; body: string }>) {
+    const asked: string[] = [];
+    const transport: HttpTransport = {
+      async send(request) {
+        const path = new URL(request.url).pathname;
+        asked.push(path);
+        return routes[path] ?? { status: 404, body: '' };
+      },
+    };
+    return {
+      client: new WarrenApiClient({
+        baseUrl: 'https://api.example.com',
+        transport,
+      }),
+      asked,
+    };
+  }
+  const stateDir = () => mkdtempSync(join(tmpdir(), 'warren-host-anchors-'));
+
+  it('asks /v3 under the channel anchor first, and /v1 only on its 404', async () => {
+    const { client, asked } = api({
+      '/v1/exits': { status: 200, body: legacy },
+    });
+    // The vector list is not signed by a beta key: reaching /v1 is what is checked.
+    await expect(hostRelayList({ stateDir: stateDir() }, 'beta', client)).rejects.toMatchObject({
+      code: 'server_pubkey_mismatch',
+    });
+    expect(asked).toEqual(['/v3/anchors/server/succession', '/v3/exits', '/v1/exits']);
+  });
+
+  it('never reads /v1 when the /v3 list is refused', async () => {
+    const forged = JSON.stringify({
+      schema: 'warren/relay-list/v3',
+      body: '{}',
+      signatures: [],
+    });
+    const { client, asked } = api({
+      '/v3/exits': { status: 200, body: forged },
+      '/v1/exits': { status: 200, body: legacy },
+    });
+    await expect(hostRelayList({ stateDir: stateDir() }, 'beta', client)).rejects.toBeInstanceOf(
+      WarrenEnvelopeError,
+    );
+    expect(asked).not.toContain('/v1/exits');
+  });
+
+  it('reads the frozen list under a configured pin', async () => {
+    const { client, asked } = api({
+      '/v1/exits': { status: 200, body: legacy },
+    });
+    const list = await hostRelayList({ serverPubkeyPin: legacyPin }, 'beta', client);
+    expect(list.serverPubkeyHex).toBe(legacyPin);
+    expect(asked).toEqual(['/v1/exits']);
   });
 });

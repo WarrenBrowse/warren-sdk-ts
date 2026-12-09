@@ -9,6 +9,7 @@ export * from '@warrenbrowse/sdk-core';
 export * from './warrend/index.js';
 export * from './proxy/tunnel.js';
 export { defaultTokenStorePath, fileTokenPersistence } from './token-store.js';
+export { defaultAnchorStorePath, fileAnchorStore } from './anchor-store.js';
 export {
   defaultDeviceIdentityPath,
   fileDeviceIdentityPersistence,

@@ -5,6 +5,8 @@ import process from 'node:process';
 import {
   API_BASE_URL_BY_CHANNEL,
   type ProductChannel,
+  SignedDocumentReader,
+  type VerifiedRelayList,
   WarrenApiClient,
   apiBaseUrl,
   encodeDeviceIdentity,
@@ -17,6 +19,7 @@ import {
 import {
   ProxyTunnel,
   type ProxyTunnelOptions,
+  fileAnchorStore,
   fileDeviceIdentityPersistence,
   proxyDatapathStatus,
 } from '@warrenbrowse/sdk-node';
@@ -76,6 +79,36 @@ export function resolveServerPins(
     : serverPubkeysFor(channel ?? productChannel);
 }
 
+/** The directory the host keeps its state in: the configured one, else `~/.config/warren`. */
+function stateRoot(config: NativeHostConfig): string {
+  return config.stateDir ?? join(homedir(), '.config', 'warren');
+}
+
+/**
+ * The relay list an extension of `channel` is shown. A configured pin names a
+ * deployment whose anchor this build does not ship: its frozen list is read
+ * under that pin. Otherwise the list is read from `/v3/exits` under the
+ * channel's anchor, the anchor reached persisted beside the device files, and
+ * from `/v1/exits` under the channel's pins only when `/v3` answers 404.
+ * @throws {UnprovisionedAnchorError} for a channel with no key to pin.
+ */
+export function hostRelayList(
+  config: NativeHostConfig,
+  channel: ProductChannel | undefined,
+  client: WarrenApiClient,
+): Promise<VerifiedRelayList> {
+  const serverPins = resolveServerPins(config, channel);
+  if (config.serverPubkeyPin) {
+    return client.exits().then((raw) => verifySignedRelayList(raw, serverPins));
+  }
+  return new SignedDocumentReader({
+    client,
+    channel: channel ?? productChannel,
+    anchorStore: fileAnchorStore(join(stateRoot(config), 'anchors.json')),
+    serverPins,
+  }).relayList();
+}
+
 /**
  * Keeps the extension's device identity where the engine reads it and returns
  * how the tunnel registers as it. One file per device id: every browser on
@@ -87,8 +120,7 @@ function registerAs(
   device: ExtensionDevice,
 ): NonNullable<ProxyTunnelOptions['device']> {
   const id = parseDeviceId(device.id);
-  const root = config.stateDir ?? join(homedir(), '.config', 'warren');
-  const identityPath = join(root, 'devices', `${id}.json`);
+  const identityPath = join(stateRoot(config), 'devices', `${id}.json`);
   fileDeviceIdentityPersistence(identityPath).save(
     encodeDeviceIdentity({ deviceId: id, name: device.name }),
   );
@@ -164,10 +196,7 @@ export function runNativeHost(config: NativeHostConfig): Promise<void> {
   const session = new HostSession({
     listExits: async (channel) => {
       const client = new WarrenApiClient({ baseUrl: hostApiBase(config, channel) });
-      const verified = verifySignedRelayList(
-        await client.exits(),
-        resolveServerPins(config, channel),
-      );
+      const verified = await hostRelayList(config, channel, client);
       return verified.relays.map((relay) => ({
         country: relay.country,
         city: relay.city,
