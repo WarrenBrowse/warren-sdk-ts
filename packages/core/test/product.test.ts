@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ANCHOR_KEY_ROWS_BY_CHANNEL,
   API_BASE_URL_BY_CHANNEL,
   MULTIHOP_ROOT_PUBKEYS_HEX,
   MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL,
   SERVER_PUBKEYS_HEX,
   SERVER_PUBKEYS_HEX_BY_CHANNEL,
   UnprovisionedAnchorError,
+  anchorKeysFor,
   apiBaseUrl,
   multihopRootPubkeysFor,
   productChannel,
@@ -63,6 +65,32 @@ describe('trust anchors per channel', () => {
   it('exposes the sets of the selected channel', () => {
     expect(SERVER_PUBKEYS_HEX).toBe(SERVER_PUBKEYS_HEX_BY_CHANNEL[productChannel]);
     expect(MULTIHOP_ROOT_PUBKEYS_HEX).toBe(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL[productChannel]);
+  });
+
+  it('mirrors the legacy keys of the typed table in the frozen-route sets', () => {
+    for (const channel of ['prod', 'beta'] as const) {
+      const legacy = (anchor: 'server' | 'multihopRoot') =>
+        anchorKeysFor(channel, anchor)
+          .filter((key) => key.status === 'legacy')
+          .map((key) => key.publicKeyHex);
+      expect(legacy('server')).toEqual(SERVER_PUBKEYS_HEX_BY_CHANNEL[channel]);
+      expect(legacy('multihopRoot')).toEqual(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL[channel]);
+    }
+  });
+
+  it('holds a composite object key and a hash-based succession key for every beta anchor', () => {
+    for (const anchor of ['server', 'multihopRoot'] as const) {
+      const current = anchorKeysFor('beta', anchor)
+        .filter((key) => key.status === 'current')
+        .map((key) => `${key.purpose} ${key.suite}`);
+      expect(current).toEqual(['objects ANCHOR', 'succession_only OPERATOR_HASH_ANCHOR']);
+      expect(
+        anchorKeysFor('beta', anchor)
+          .filter((key) => key.status === 'legacy')
+          .map((key) => key.suite),
+      ).toEqual(['FROZEN_FORMATS']);
+    }
+    expect(ANCHOR_KEY_ROWS_BY_CHANNEL.prod).toEqual({ server: [], multihopRoot: [] });
   });
 
   it('refuses to name keys for a channel the contract has not provisioned', () => {

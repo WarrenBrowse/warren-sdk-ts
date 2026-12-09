@@ -2022,4 +2022,84 @@ mod product_pin_tests {
             );
         }
     }
+
+    /// The rows quoted in the `channel` / `anchor` entry of
+    /// `ANCHOR_KEY_ROWS_BY_CHANNEL` in the TypeScript core.
+    fn ts_anchor_rows(channel: &str, anchor: &str) -> Vec<String> {
+        let source = include_str!("../../../core/src/product.ts");
+        let table = &source[source
+            .find("export const ANCHOR_KEY_ROWS_BY_CHANNEL")
+            .expect("the typed table is declared in product.ts")..];
+        let table = &table[..table.find("\n});").expect("the table closes")];
+        let channel = &table[table
+            .find(&format!("{channel}: Object.freeze("))
+            .unwrap_or_else(|| panic!("the typed table has a {channel} entry"))..];
+        let entry = &channel[channel
+            .find(&format!("{anchor}: Object.freeze(["))
+            .unwrap_or_else(|| panic!("{channel} has an {anchor} entry"))..];
+        let entry = &entry[..entry.find("])").expect("the rows close")];
+        entry
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The role under which the engine's registry (warrenguard-suite
+    /// `SigAlg`) names the suite a contract row spells by its text id: the
+    /// TypeScript rows name a suite by that role, so shipped code never
+    /// spells an algorithm. A suite with no role here fails the test until
+    /// both sides name it.
+    fn suite_role(text_id: &str) -> &'static str {
+        match text_id {
+            "ed25519_legacy" => "FROZEN_FORMATS",
+            "mldsa87_ecdsa_p384_sha512" => "ANCHOR",
+            "slh_dsa_sha2_256s" => "OPERATOR_HASH_ANCHOR",
+            other => panic!("no role names the suite {other}"),
+        }
+    }
+
+    /// The contract's rows of one anchor, in its file layout with the suite
+    /// named by its role.
+    fn contract_rows(env: product::Environment, anchor: product::Anchor) -> Vec<String> {
+        let Ok(table) = env.anchor_table(anchor) else {
+            return Vec::new();
+        };
+        table
+            .keys()
+            .expect("the contract table parses")
+            .iter()
+            .map(|entry| {
+                let row = entry.row();
+                let fields: Vec<&str> = row.split(' ').collect();
+                let [status, purpose, suite, key] = fields[..] else {
+                    panic!("a contract row has four fields");
+                };
+                format!("{status} {purpose} {} {key}", suite_role(suite))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_typescript_core_holds_the_contracts_typed_anchor_table_for_every_channel() {
+        // Every key of the table, the composite and hash-based ones of the
+        // `/v3` routes included: a key added, retired or rotated in the
+        // contract fails here until the TypeScript rows follow.
+        for (channel, env) in [
+            ("prod", product::Environment::Prod),
+            ("beta", product::Environment::Beta),
+        ] {
+            for (name, anchor) in [
+                ("server", product::Anchor::ServerKey),
+                ("multihopRoot", product::Anchor::MultihopRoot),
+            ] {
+                assert_eq!(
+                    ts_anchor_rows(channel, name),
+                    contract_rows(env, anchor),
+                    "{env:?} {name}"
+                );
+            }
+        }
+    }
 }
