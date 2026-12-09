@@ -3363,6 +3363,7 @@ dependencies = [
  "warren-pin-return",
  "warren-transport",
  "warrenguard-config",
+ "warrenguard-wire",
  "zeroize",
 ]
 
@@ -3483,22 +3484,13 @@ dependencies = [
 name = "warrenguard-multihop"
 version = "0.1.0"
 dependencies = [
- "chacha20poly1305",
- "ed25519-dalek",
  "hex",
- "hkdf",
- "hpke",
- "kem",
- "ml-kem",
  "postcard",
  "rand_core 0.9.5",
  "serde",
- "sha2 0.10.9",
- "sha3",
  "thiserror",
  "warrenguard-suite",
  "warrenguard-wire",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -3512,7 +3504,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-natpmp-server"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=a36d88bca7ef5edb8644859bb6a933960f68586f#a36d88bca7ef5edb8644859bb6a933960f68586f"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=0e5d030e88bf421ee35d9ff162f19955358be1f3#0e5d030e88bf421ee35d9ff162f19955358be1f3"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3563,25 +3555,32 @@ dependencies = [
 name = "warrenguard-suite"
 version = "0.1.0"
 dependencies = [
+ "chacha20poly1305",
  "curve25519-dalek",
  "ed25519-dalek",
  "hex",
  "hkdf",
  "hmac 0.12.1",
+ "hpke",
+ "kem",
  "ml-dsa",
+ "ml-kem",
  "p384",
  "postcard",
+ "rand_core 0.9.5",
  "serde",
  "sha2 0.10.9",
+ "sha3",
  "slh-dsa",
  "thiserror",
+ "x25519-dalek",
  "zeroize",
 ]
 
 [[package]]
 name = "warrenguard-systool"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=a36d88bca7ef5edb8644859bb6a933960f68586f#a36d88bca7ef5edb8644859bb6a933960f68586f"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=0e5d030e88bf421ee35d9ff162f19955358be1f3#0e5d030e88bf421ee35d9ff162f19955358be1f3"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
