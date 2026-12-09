@@ -11,6 +11,7 @@
  * the other stores.
  */
 
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -53,8 +54,11 @@ export function fileAnchorStore(path: string = defaultAnchorStorePath()): Anchor
       const all = readAll(path);
       all[subject] = [...statementsHex];
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      const partial = `${path}.partial`;
-      writeFileSync(partial, JSON.stringify(all), { mode: 0o600 });
+      // A side file of this write alone, created exclusively: two hosts
+      // over one state directory never write through each other's, nor
+      // through anything already at that name.
+      const partial = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.partial`;
+      writeFileSync(partial, JSON.stringify(all), { mode: 0o600, flag: 'wx' });
       renameSync(partial, path);
     },
   };

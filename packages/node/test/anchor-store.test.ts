@@ -1,4 +1,4 @@
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +19,15 @@ describe('fileAnchorStore', () => {
       expect(statSync(path).mode & 0o777).toBe(0o600);
       expect(statSync(join(dir, 'warren')).mode & 0o777).toBe(0o700);
     }
+  });
+
+  it('writes through a side file of its own, never one another writer left', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'warren-anchors-'));
+    const path = join(dir, 'anchors.json');
+    mkdirSync(`${path}.partial`);
+    fileAnchorStore(path).storeStatements('warren/beta/server', ['aa']);
+    expect(fileAnchorStore(path).loadStatements('warren/beta/server')).toEqual(['aa']);
+    expect(readdirSync(dir).sort()).toEqual(['anchors.json', 'anchors.json.partial']);
   });
 
   it('reads a missing or unreadable file as empty', () => {
