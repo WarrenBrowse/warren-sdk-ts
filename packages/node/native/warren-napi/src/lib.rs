@@ -1589,7 +1589,20 @@ fn keep_state(
         .generation_store(Arc::new(relay_gen))
         .multihop_generation_store(Arc::new(mh_gen))
         .server_key_store(Arc::new(key_store))
-        .anchor_store(anchor_store(dir).map_err(io_err)?))
+        .anchor_store(anchor_store(dir).map_err(|e| {
+            // Read as no mark, a marks file that does not parse would turn
+            // every sticky `/v3` route back into one that falls back: the
+            // SDK refuses it and leaves it as it is, for its owner to
+            // repair or remove, so the refusal names it.
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                err(
+                    "config",
+                    "persistence state directory is refused: its /v3 marks file (anchors.v3-seen) does not parse",
+                )
+            } else {
+                io_err(e)
+            }
+        })?))
 }
 
 /// The anchors the `/v3` documents are verified under, at the generation
@@ -2744,6 +2757,39 @@ mod v3_state {
         assert_eq!(
             refused.as_deref(),
             Some("config: persistence state directory is not usable")
+        );
+    }
+
+    #[test]
+    fn a_marks_file_that_does_not_parse_refuses_the_state_directory_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = dir.path().join("anchors.v3-seen");
+        std::fs::write(&marks, b"not json").unwrap();
+        let (identity, _mnemonic) = WarrenIdentity::generate();
+
+        let refused = proxy_builder(
+            identity,
+            BASE.to_owned(),
+            "ab".repeat(32),
+            WarrenProxyOptions {
+                allow_any_multihop_root: Some(true),
+                state_dir: Some(dir.path().to_string_lossy().into_owned()),
+                ..WarrenProxyOptions::default()
+            },
+        )
+        .err()
+        .map(|e| e.reason);
+
+        assert_eq!(
+            refused.as_deref(),
+            Some(
+                "config: persistence state directory is refused: its /v3 marks file (anchors.v3-seen) does not parse"
+            )
+        );
+        assert_eq!(
+            std::fs::read(&marks).unwrap(),
+            b"not json",
+            "the file is left as it is"
         );
     }
 

@@ -17,7 +17,7 @@ hex = "0.4"
 # warren-sdk. Cargo.lock is not tracked here, so this rev is the whole pin. To
 # build against a working copy of warren-sdk-rs instead, use the gitignored
 # override described in ../README.md.
-warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "daa6feebebe11079cee3e35d3bbbd6ff0d4f2714" }
+warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "db07d637b726dbc092e65eab66f57833fb186ece" }
 
 [dev-dependencies]
 # The SDK's fake exits, which record every setup request they read, from the

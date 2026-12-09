@@ -537,7 +537,20 @@ pub(crate) fn keep_state(
         .generation_store(Arc::new(relay))
         .multihop_generation_store(Arc::new(multihop))
         .server_key_store(Arc::new(server_key))
-        .anchor_store(anchor_store(dir).map_err(unusable_state)?))
+        .anchor_store(anchor_store(dir).map_err(|e| {
+            // Read as no mark, a marks file that does not parse would turn
+            // every sticky `/v3` route back into one that falls back: the
+            // SDK refuses it and leaves it as it is, for its owner to
+            // repair or remove, so the refusal names it.
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                HostError::new(
+                    ErrorCode::Config,
+                    "the helper state directory is refused: its /v3 marks file (anchors.v3-seen) does not parse",
+                )
+            } else {
+                unusable_state(e)
+            }
+        })?))
 }
 
 /// The anchors the `/v3` documents are verified under, at the generation
@@ -2471,9 +2484,40 @@ mod v3_state {
 
         let refused = keep_state(client_builder(identity), dir.path())
             .err()
-            .map(|e| e.code);
+            .map(|e| (e.code, e.message));
 
-        assert_eq!(refused, Some(ErrorCode::Config));
+        assert_eq!(
+            refused,
+            Some((
+                ErrorCode::Config,
+                "the helper state directory is not usable".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_marks_file_that_does_not_parse_refuses_the_state_directory_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = dir.path().join("anchors.v3-seen");
+        std::fs::write(&marks, b"not json").unwrap();
+        let (identity, _phrase) = WarrenIdentity::generate();
+
+        let refused = keep_state(client_builder(identity), dir.path())
+            .err()
+            .map(|e| (e.code, e.message));
+
+        assert_eq!(
+            refused,
+            Some((
+                ErrorCode::Config,
+                "the helper state directory is refused: its /v3 marks file (anchors.v3-seen) does not parse".to_owned()
+            ))
+        );
+        assert_eq!(
+            std::fs::read(&marks).unwrap(),
+            b"not json",
+            "the file is left as it is"
+        );
     }
 
     #[test]
