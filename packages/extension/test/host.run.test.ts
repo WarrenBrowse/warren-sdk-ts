@@ -10,12 +10,13 @@ import {
   WarrenEnvelopeError,
   parseDeviceIdentity,
 } from '@warrenbrowse/sdk-core';
-import type {
-  NativeProxyEndpoints,
-  NativeProxyOptions,
-  NativeWarrenProxy,
-  ProxyFatalCause,
-  ProxyMetrics,
+import {
+  type NativeProxyEndpoints,
+  type NativeProxyOptions,
+  type NativeWarrenProxy,
+  type ProxyFatalCause,
+  type ProxyMetrics,
+  fileGenerationStore,
 } from '@warrenbrowse/sdk-node';
 import { describe, expect, it } from 'vitest';
 import { hostRelayList, hostTunnelFactory, resolveServerPins } from '../src/host/run.js';
@@ -228,12 +229,44 @@ describe('the Node host relay list', () => {
     expect(asked).not.toContain('/v1/exits');
   });
 
+  /** Before the legacy vector's `expires_at`, 1784083112. */
+  const beforeExpiry = () => 1_784_000_000;
+
   it('reads the frozen list under a configured pin', async () => {
     const { client, asked } = api({
       '/v1/exits': { status: 200, body: legacy },
     });
-    const list = await hostRelayList({ serverPubkeyPin: legacyPin }, 'beta', client);
+    const list = await hostRelayList(
+      { serverPubkeyPin: legacyPin, stateDir: stateDir() },
+      'beta',
+      client,
+      beforeExpiry,
+    );
     expect(list.serverPubkeyHex).toBe(legacyPin);
     expect(asked).toEqual(['/v1/exits']);
+  });
+
+  it('refuses an expired list under a configured pin', async () => {
+    const { client } = api({ '/v1/exits': { status: 200, body: legacy } });
+    await expect(
+      hostRelayList(
+        { serverPubkeyPin: legacyPin, stateDir: stateDir() },
+        'beta',
+        client,
+        () => 1_784_083_112,
+      ),
+    ).rejects.toMatchObject({ code: 'expired' });
+  });
+
+  it('keeps the floor in its state directory, so a restarted host refuses an older list', async () => {
+    const config = { serverPubkeyPin: legacyPin, stateDir: stateDir() };
+    const { client } = api({ '/v1/exits': { status: 200, body: legacy } });
+    await hostRelayList(config, 'beta', client, beforeExpiry);
+    const kept = fileGenerationStore(join(config.stateDir, 'relay-list-floor.json'));
+    expect(kept.loadFloor()).toBe(1);
+    kept.storeFloor(2);
+    await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
+      code: 'rolled_back',
+    });
   });
 });

@@ -7,14 +7,20 @@ import {
   type HttpResponse,
   type HttpTransport,
   InMemoryAnchorStore,
+  InMemoryGenerationStore,
   MAX_ENVELOPE_LEN,
   SESSION_TOKEN_DIRECTORY_PATH,
   SignedDocumentReader,
+  type SignedDocumentReaderOptions,
   WarrenApiClient,
   WarrenApiError,
+  WarrenDirectoryError,
+  WarrenDiscoveryError,
+  WarrenDocumentError,
   WarrenEnvelopeError,
 } from '../src/index.js';
 import { type VectorAnchor, anchorOf as vectorAnchorOf } from './fixtures/sig-vectors.js';
+import { directoryMinter } from './fixtures/v3-directory.js';
 import { anchorOf, envelope, holder } from './fixtures/v3-documents.js';
 
 /**
@@ -71,14 +77,30 @@ const ok =
   () => ({ status: 200, body });
 const server = holder('v3-test-server');
 
-function reader(client: WarrenApiClient, store = new InMemoryAnchorStore()) {
+/** Before both lists expire: the legacy vector's `expires_at` is 1784083112, the `/v3` one's 1800086400. */
+const LIST_NOW = 1_784_000_000;
+
+function reader(
+  client: WarrenApiClient,
+  store = new InMemoryAnchorStore(),
+  extra: Partial<SignedDocumentReaderOptions> = {},
+) {
   return new SignedDocumentReader({
     client,
     channel: 'beta',
     anchors: { server: anchorOf([server]) },
     serverPins: [legacyPin],
     anchorStore: store,
+    now: () => LIST_NOW,
+    ...extra,
   });
+}
+
+/** A floor already at `generation`. */
+function floorAt(generation: number): InMemoryGenerationStore {
+  const store = new InMemoryGenerationStore();
+  store.storeFloor(generation);
+  return store;
 }
 
 describe('SignedDocumentReader: the /v3 route and its fallback', () => {
@@ -152,6 +174,7 @@ describe('SignedDocumentReader: the anchor succession', () => {
       channel: 'beta',
       anchors: { server: vectorAnchorOf(generationZero) },
       anchorStore: store,
+      now: () => LIST_NOW,
     });
   const chain = (...names: string[]) =>
     JSON.stringify({
@@ -231,5 +254,246 @@ describe('SignedDocumentReader: the anchor succession', () => {
       '/v3/anchors/server/succession': ok(chain('st1')),
     });
     expect((await atGenerationZero(next, store).relayList()).generation).toBe(42);
+  });
+});
+
+describe('SignedDocumentReader: a /v3 route answers 200 or 404, nothing else', () => {
+  it('refuses a document served under another 2xx status, and does not fall back', async () => {
+    const { client, asked } = api({
+      '/v3/exits': () => ({
+        status: 203,
+        body: envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]),
+      }),
+      '/v1/exits': ok(legacyList),
+    });
+    await expect(reader(client).relayList()).rejects.toMatchObject({
+      name: 'WarrenApiError',
+      status: 203,
+    });
+    expect(asked).not.toContain('/v1/exits');
+  });
+});
+
+describe('SignedDocumentReader: the relay list is held to its expiry and its floor on every route', () => {
+  const v3List = () => ok(envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]));
+
+  it('raises the floor to the generation of an accepted /v3 list', async () => {
+    const floor = new InMemoryGenerationStore();
+    const { client } = api({ '/v3/exits': v3List() });
+    await reader(client, undefined, { generationStores: { relayList: floor } }).relayList();
+    expect(floor.loadFloor()).toBe(42);
+  });
+
+  it('refuses an expired /v3 list and records nothing', async () => {
+    const floor = new InMemoryGenerationStore();
+    const { client } = api({ '/v3/exits': v3List() });
+    const docs = reader(client, undefined, {
+      generationStores: { relayList: floor },
+      now: () => 1_800_086_400,
+    });
+    await expect(docs.relayList()).rejects.toMatchObject({
+      name: 'WarrenDiscoveryError',
+      code: 'expired',
+    });
+    expect(floor.loadFloor()).toBe(0);
+  });
+
+  it('refuses a /v3 list below the floor', async () => {
+    const floor = floorAt(43);
+    const { client } = api({ '/v3/exits': v3List() });
+    const docs = reader(client, undefined, { generationStores: { relayList: floor } });
+    await expect(docs.relayList()).rejects.toBeInstanceOf(WarrenDiscoveryError);
+    await expect(docs.relayList()).rejects.toMatchObject({ code: 'rolled_back' });
+    expect(floor.loadFloor()).toBe(43);
+  });
+
+  it('holds the legacy list to the same expiry and floor', async () => {
+    const { client } = api({ '/v1/exits': ok(legacyList) });
+    await expect(
+      reader(client, undefined, { now: () => 1_784_083_112 }).relayList(),
+    ).rejects.toMatchObject({ code: 'expired' });
+    await expect(
+      reader(client, undefined, { generationStores: { relayList: floorAt(2) } }).relayList(),
+    ).rejects.toMatchObject({ code: 'rolled_back' });
+  });
+
+  it('keeps a floor of its own across reads when none is handed to it', async () => {
+    // A 404 after a /v3 list takes the read to the legacy list, generation 1.
+    const { client } = api({
+      '/v3/exits': (n) =>
+        n === 1
+          ? { status: 200, body: envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]) }
+          : { status: 404, body: '' },
+      '/v1/exits': ok(legacyList),
+    });
+    const docs = reader(client);
+    expect((await docs.relayList()).generation).toBe(42);
+    await expect(docs.relayList()).rejects.toMatchObject({ code: 'rolled_back' });
+  });
+
+  it('holds one read to the floor handed to it, and leaves its own', async () => {
+    const own = new InMemoryGenerationStore();
+    const { client } = api({ '/v3/exits': v3List() });
+    const docs = reader(client, undefined, { generationStores: { relayList: own } });
+    await expect(docs.relayList({ generationStore: floorAt(50) })).rejects.toMatchObject({
+      code: 'rolled_back',
+    });
+    expect(own.loadFloor()).toBe(0);
+  });
+});
+
+describe('SignedDocumentReader: the multi-hop directory', () => {
+  const root = holder('v3-test-root');
+  const operational = holder('v3-test-operational');
+  const stranger = holder('v3-test-stranger');
+  const { node, mint } = directoryMinter({ server, root, operational });
+  const nodes = [node(10, 'RO', { pq: true }), node(20, 'NL')];
+  const legacy = load<{ signed_json: string; server_pubkey_hex: string; root_pubkey_hex: string }>(
+    'multihop_directory.json',
+  );
+  /** Before both directories expire: the minted one's `expires_at` is 200, the legacy one's 22600. */
+  const DIRECTORY_NOW = 150;
+  const directoryReader = (
+    client: WarrenApiClient,
+    extra: Partial<SignedDocumentReaderOptions> = {},
+  ) =>
+    new SignedDocumentReader({
+      client,
+      channel: 'beta',
+      anchors: { server: anchorOf([server]), multihopRoot: anchorOf([root]) },
+      serverPins: [legacy.server_pubkey_hex],
+      rootPins: [legacy.root_pubkey_hex],
+      now: () => DIRECTORY_NOW,
+      ...extra,
+    });
+  const v3 = '/v3/multihop/directory';
+  const v2 = '/v2/multihop/directory';
+  const v1 = '/v1/multihop/directory';
+  /** The directory routes asked, the succession chains left out. */
+  const documentsAsked = (asked: string[]) => asked.filter((p) => !p.includes('/anchors/'));
+
+  it('reads the directory from /v3 under the server and root anchors', async () => {
+    const { client, asked } = api({ [v3]: ok(mint(nodes)), [v2]: ok(legacy.signed_json) });
+    const dir = await directoryReader(client).multihopDirectory();
+    expect(dir?.exits.map((e) => e.country)).toEqual(['RO', 'NL']);
+    expect(dir?.generation).toBe(5);
+    expect(asked).not.toContain(v2);
+  });
+
+  it('falls back to /v2 when /v3 answers 404', async () => {
+    const { client, asked } = api({ [v2]: ok(legacy.signed_json), [v1]: ok('{}') });
+    const dir = await directoryReader(client).multihopDirectory();
+    expect(dir?.generation).toBe(7);
+    expect(documentsAsked(asked)).toEqual([v3, v2]);
+  });
+
+  it('falls back to /v1 when /v3 and /v2 both answer 404', async () => {
+    const { client, asked } = api({ [v1]: ok(legacy.signed_json) });
+    const dir = await directoryReader(client).multihopDirectory();
+    expect(dir?.generation).toBe(7);
+    expect(documentsAsked(asked)).toEqual([v3, v2, v1]);
+  });
+
+  it('is null when no route publishes one', async () => {
+    const { client } = api({});
+    expect(await directoryReader(client).multihopDirectory()).toBeNull();
+  });
+
+  it('does not fall back on a 500', async () => {
+    const { client, asked } = api({
+      [v3]: () => ({ status: 500, body: '' }),
+      [v2]: ok(legacy.signed_json),
+    });
+    await expect(directoryReader(client).multihopDirectory()).rejects.toBeInstanceOf(
+      WarrenApiError,
+    );
+    expect(asked).not.toContain(v2);
+  });
+
+  const changedBody = () => {
+    const forged = JSON.parse(mint(nodes));
+    forged.body = forged.body.replace('"generation":5', '"generation":6');
+    return JSON.stringify(forged);
+  };
+  const otherSchema = () =>
+    envelope(ENVELOPE_SCHEMAS.relayListV3, JSON.parse(mint(nodes)).body, [server]);
+  it.each([
+    ['a body changed after signing', changedBody],
+    ['a signer outside the server anchor', () => mint(nodes, { signers: [stranger] })],
+    ['another schema signed by the anchor', otherSchema],
+    ['an operational key set another root certified', () => mint(nodes, { certifiedBy: stranger })],
+  ])('refuses %s, and does not fall back', async (_case, forged) => {
+    const { client, asked } = api({ [v3]: ok(forged()), [v2]: ok(legacy.signed_json) });
+    const read = directoryReader(client).multihopDirectory();
+    await expect(read).rejects.toSatisfy(
+      (e) => e instanceof WarrenEnvelopeError || e instanceof WarrenDocumentError,
+    );
+    expect(asked).not.toContain(v2);
+  });
+
+  it('follows the root succession when the operational certificate is refused, then verifies again', async () => {
+    const c1 = holder('succ-c1');
+    const chain = (...names: string[]) =>
+      JSON.stringify({ subject: 'warren/test-anchor', statements_hex: names.map(st) });
+    const store = new InMemoryAnchorStore();
+    const { client } = api({
+      [v3]: ok(directoryMinter({ server, root: c1, operational }).mint(nodes)),
+      '/v3/anchors/multihop_root/succession': (n) => ({
+        status: 200,
+        body: n === 1 ? chain() : chain('st1'),
+      }),
+    });
+    const docs = directoryReader(client, {
+      anchors: { server: anchorOf([server]), multihopRoot: vectorAnchorOf(generationZero) },
+      anchorStore: store,
+    });
+    expect((await docs.multihopDirectory())?.generation).toBe(5);
+    expect(docs.anchorGeneration('multihopRoot')).toBe(1);
+    expect(store.loadStatements('warren/test-anchor')).toEqual([st('st1')]);
+  });
+
+  it('refuses an expired /v3 directory and records nothing', async () => {
+    const floor = new InMemoryGenerationStore();
+    const { client } = api({ [v3]: ok(mint(nodes)) });
+    const docs = directoryReader(client, {
+      now: () => 200,
+      generationStores: { multihopDirectory: floor },
+    });
+    await expect(docs.multihopDirectory()).rejects.toMatchObject({
+      name: 'WarrenDirectoryError',
+      code: 'expired',
+    });
+    expect(floor.loadFloor()).toBe(0);
+  });
+
+  it('refuses a /v3 directory below the floor, and raises it past an accepted one', async () => {
+    const { client } = api({ [v3]: ok(mint(nodes)) });
+    await expect(
+      directoryReader(client, {
+        generationStores: { multihopDirectory: floorAt(6) },
+      }).multihopDirectory(),
+    ).rejects.toBeInstanceOf(WarrenDirectoryError);
+    const floor = floorAt(5);
+    await directoryReader(client, {
+      generationStores: { multihopDirectory: floor },
+    }).multihopDirectory();
+    expect(floor.loadFloor()).toBe(5);
+    const fresh = new InMemoryGenerationStore();
+    await directoryReader(client, {
+      generationStores: { multihopDirectory: fresh },
+    }).multihopDirectory();
+    expect(fresh.loadFloor()).toBe(5);
+  });
+
+  it('holds the legacy directory to the same expiry and floor', async () => {
+    const { client } = api({ [v2]: ok(legacy.signed_json) });
+    await expect(
+      directoryReader(client, { now: () => 22_600 }).multihopDirectory(),
+    ).rejects.toMatchObject({ code: 'expired' });
+    await expect(
+      directoryReader(client, {
+        generationStores: { multihopDirectory: floorAt(8) },
+      }).multihopDirectory(),
+    ).rejects.toMatchObject({ code: 'rolled_back' });
   });
 });

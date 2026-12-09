@@ -21,9 +21,15 @@ import {
   MAX_ENVELOPE_LEN,
   WarrenEnvelopeError,
 } from '../discovery/envelope.js';
-import { WarrenDocumentError } from '../discovery/errors.js';
-import { type VerifiedDirectory, verifyMultihopDirectory } from '../discovery/multihop.js';
-import type { VerifiedRelayList } from '../discovery/relay.js';
+import { WarrenDiscoveryError, WarrenDocumentError } from '../discovery/errors.js';
+import {
+  type VerifiedDirectory,
+  WarrenDirectoryError,
+  isDirectoryExpired,
+  verifyMultihopDirectory,
+} from '../discovery/multihop.js';
+import { type VerifiedRelayList, isExpired } from '../discovery/relay.js';
+import { type GenerationStore, InMemoryGenerationStore, holdToFloor } from '../discovery/stores.js';
 import { verifySignedRelayList } from '../discovery/verify.js';
 import type { TokenIssuerDirectory, TokenTransport } from '../edge/token-acquire.js';
 import {
@@ -55,6 +61,23 @@ export interface SignedDocumentReaderOptions {
    * private deployment's, or a test's.
    */
   anchors?: Partial<Record<AnchorName, TrustAnchor>>;
+  /**
+   * The anti-rollback floor of each document that counts generations, one
+   * store per document (each has its own sequence), held on every route.
+   * Omitted: a floor of the reader's own, which a restart forgets.
+   */
+  generationStores?: Partial<Record<FlooredDocument, GenerationStore>>;
+  /** Wall clock, unix epoch seconds, the expiry is judged against. Defaults to the system clock. */
+  now?: () => number;
+}
+
+/** The documents that carry a generation and an expiry. */
+export type FlooredDocument = 'relayList' | 'multihopDirectory';
+
+/** What one read is held to beyond the signature. */
+export interface ReadPolicy {
+  /** The floor this read is held to and raises, instead of the reader's. */
+  generationStore?: GenerationStore;
 }
 
 const ANCHORS: readonly AnchorName[] = ['server', 'multihopRoot'];
@@ -106,18 +129,30 @@ function chainOf(raw: string, subject: string): readonly string[] {
  *   (`/v3/anchors/{anchor}/succession`); a document refused under the held
  *   anchor follows it again and is verified once more. The held generation
  *   never drops: a shorter or older chain served later changes nothing.
+ * - The relay list and the multi-hop directory are refused once expired or
+ *   below their anti-rollback floor, whichever route served them, as
+ *   `acceptSignedRelayList` and `acceptMultihopDirectory` refuse them; an
+ *   accepted one raises its floor, a refused one records nothing.
  */
 export class SignedDocumentReader {
   private readonly client: WarrenApiClient;
   private readonly channel: ProductChannel;
   private readonly options: SignedDocumentReaderOptions;
   private readonly followers: Readonly<Record<AnchorName, AnchorFollower | null>>;
+  private readonly floors: Readonly<Record<FlooredDocument, GenerationStore>>;
+  private readonly now: () => number;
   private started: Promise<void> | undefined;
 
   constructor(options: SignedDocumentReaderOptions) {
     this.options = options;
     this.client = options.client;
     this.channel = options.channel;
+    this.floors = {
+      relayList: options.generationStores?.relayList ?? new InMemoryGenerationStore(),
+      multihopDirectory:
+        options.generationStores?.multihopDirectory ?? new InMemoryGenerationStore(),
+    };
+    this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     const store = options.anchorStore ?? new InMemoryAnchorStore();
     const follower = (anchor: AnchorName): AnchorFollower | null => {
       const given = options.anchors?.[anchor];
@@ -151,21 +186,51 @@ export class SignedDocumentReader {
     return this.started;
   }
 
-  /** The relay list, from `GET /v3/exits`, or `GET /v1/exits` on its `404`. */
-  relayList(): Promise<VerifiedRelayList> {
-    return this.read(
+  /**
+   * The relay list, from `GET /v3/exits`, or `GET /v1/exits` on its `404`.
+   * @throws {WarrenDiscoveryError} `expired` or `rolled_back` for a list the
+   * policy refuses, besides what the route and its verifier throw.
+   */
+  async relayList(policy: ReadPolicy = {}): Promise<VerifiedRelayList> {
+    const list = await this.read(
       RELAY_LIST_PATH_V3,
       ['server'],
       (raw, trust) => verifyRelayListV3(raw, trust('server')),
       async () => verifySignedRelayList(await this.client.exits(), this.serverPins()),
     );
+    holdToFloor(
+      list.generation,
+      isExpired(list, this.now()),
+      policy.generationStore ?? this.floors.relayList,
+      (code, message) => {
+        throw new WarrenDiscoveryError(code, message);
+      },
+    );
+    return list;
   }
 
   /**
    * The multi-hop directory, from `GET /v3/multihop/directory`, or the `/v2`
    * and `/v1` routes on its `404`; `null` when no route publishes one.
+   * @throws {WarrenDirectoryError} `expired` or `rolled_back` for a
+   * directory the policy refuses, besides what the route and its verifier
+   * throw.
    */
-  multihopDirectory(): Promise<VerifiedDirectory | null> {
+  async multihopDirectory(policy: ReadPolicy = {}): Promise<VerifiedDirectory | null> {
+    const directory = await this.readDirectory();
+    if (directory === null) return null;
+    holdToFloor(
+      directory.generation,
+      isDirectoryExpired(directory, this.now()),
+      policy.generationStore ?? this.floors.multihopDirectory,
+      (code, message) => {
+        throw new WarrenDirectoryError(code, message);
+      },
+    );
+    return directory;
+  }
+
+  private readDirectory(): Promise<VerifiedDirectory | null> {
     return this.read<VerifiedDirectory | null>(
       MULTIHOP_DIRECTORY_PATH_V3,
       ['server', 'multihopRoot'],

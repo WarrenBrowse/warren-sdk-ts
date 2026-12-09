@@ -402,14 +402,22 @@ export class WarrenApiClient {
   }
 
   /**
-   * `GET <path>` (unsigned): the raw body of a signed document, `null` when
-   * the route answers `404` (an API that serves no such document). Any other
-   * failure throws, so a caller never takes another answer for an absent
-   * route: on `/v3`, only a `404` may lead to the legacy route.
+   * `GET <path>` (unsigned): the raw body of a signed document on a `200`,
+   * `null` on a `404` (an API that serves no such document). Every other
+   * status throws, another `2xx` included, as the contract's `read_v3`: a
+   * caller never takes another answer for a document or for an absent
+   * route, and on `/v3` only a `404` may lead to the legacy route.
    * @throws {WarrenApiError}
    */
   async document(path: string): Promise<string | null> {
-    return this.multihopDirectoryAt(path);
+    const res = await this.request('GET', path, { signed: false });
+    if (res.status === 404) return null;
+    if (res.status !== 200) {
+      throw new WarrenApiError('server', `server returned status ${res.status}`, {
+        status: res.status,
+      });
+    }
+    return res.body;
   }
 
   /** `GET /v1/tokens/keys` (unsigned). The anonymous session-token issuer

@@ -322,6 +322,22 @@ describe('WarrenApiClient', () => {
     expect(ready.requests[0]!.url).toBe('https://api.example.com/v1/checkout/pend-1/voucher');
     expect(JSON.parse(String(ready.requests[0]!.body))).toEqual({ pull_secret: secret });
   });
+
+  it('document takes 200 as the only success, 404 as absent, and refuses every other status', async () => {
+    const answering = (status: number) =>
+      new WarrenApiClient({
+        baseUrl: 'https://api.example.com',
+        transport: recordingTransport(() => ({ status, body: 'b' })).transport,
+      });
+    expect(await answering(200).document('/v3/exits')).toBe('b');
+    expect(await answering(404).document('/v3/exits')).toBeNull();
+    for (const status of [201, 204, 206, 304, 410, 500]) {
+      await expect(answering(status).document('/v3/exits')).rejects.toMatchObject({
+        code: 'server',
+        status,
+      });
+    }
+  });
 });
 
 describe('WarrenApiClient extended endpoints', () => {

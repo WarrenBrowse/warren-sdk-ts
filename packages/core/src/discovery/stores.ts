@@ -109,6 +109,26 @@ function effectiveRootPins(opts: AcceptDirectoryOptions): readonly string[] | un
   return opts.allowAnyServerKey ? undefined : MULTIHOP_ROOT_PUBKEYS_HEX;
 }
 
+/**
+ * Refuses an expired document, then one whose `generation` is below the
+ * floor of `store`, and raises the floor to it. A refused document records
+ * nothing. The check and the raise run with no await between them, so two
+ * reads of one store can never let the older one land last.
+ */
+export function holdToFloor(
+  generation: number,
+  expired: boolean,
+  store: GenerationStore | undefined,
+  fail: (code: 'expired' | 'rolled_back', message: string) => never,
+): void {
+  if (expired) fail('expired', 'document is expired');
+  const floor = store?.loadFloor() ?? 0;
+  if (generation < floor) {
+    fail('rolled_back', 'generation is below the trusted anti-rollback floor');
+  }
+  store?.storeFloor(generation);
+}
+
 function finishAccept(
   opts: AcceptOptions,
   generation: number,
@@ -116,12 +136,7 @@ function finishAccept(
   expired: boolean,
   fail: (code: 'expired' | 'rolled_back', message: string) => never,
 ): void {
-  if (expired) fail('expired', 'document is expired');
-  const floor = opts.generationStore?.loadFloor() ?? 0;
-  if (generation < floor) {
-    fail('rolled_back', 'generation is below the trusted anti-rollback floor');
-  }
-  opts.generationStore?.storeFloor(generation);
+  holdToFloor(generation, expired, opts.generationStore, fail);
   // Trust-on-first-use: with no explicit pins, remember the verified server key
   // the first time so later fetches are pinned to it.
   if (

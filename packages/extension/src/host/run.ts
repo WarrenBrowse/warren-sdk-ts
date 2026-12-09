@@ -8,19 +8,20 @@ import {
   SignedDocumentReader,
   type VerifiedRelayList,
   WarrenApiClient,
+  acceptSignedRelayList,
   apiBaseUrl,
   encodeDeviceIdentity,
   parseDeviceId,
   productChannel,
   seedFromMnemonic,
   serverPubkeysFor,
-  verifySignedRelayList,
 } from '@warrenbrowse/sdk-core';
 import {
   ProxyTunnel,
   type ProxyTunnelOptions,
   fileAnchorStore,
   fileDeviceIdentityPersistence,
+  fileGenerationStore,
   proxyDatapathStatus,
 } from '@warrenbrowse/sdk-node';
 import type { ExtensionDevice, HostRequest } from '../protocol.js';
@@ -90,21 +91,29 @@ function stateRoot(config: NativeHostConfig): string {
  * under that pin. Otherwise the list is read from `/v3/exits` under the
  * channel's anchor, the anchor reached persisted beside the device files, and
  * from `/v1/exits` under the channel's pins only when `/v3` answers 404.
+ * Either way an expired list is refused, and so is one below the
+ * anti-rollback floor kept beside the anchors, which an accepted list raises.
  * @throws {UnprovisionedAnchorError} for a channel with no key to pin.
  */
 export function hostRelayList(
   config: NativeHostConfig,
   channel: ProductChannel | undefined,
   client: WarrenApiClient,
+  now: () => number = () => Math.floor(Date.now() / 1000),
 ): Promise<VerifiedRelayList> {
   const serverPins = resolveServerPins(config, channel);
+  const generationStore = fileGenerationStore(join(stateRoot(config), 'relay-list-floor.json'));
   if (config.serverPubkeyPin) {
-    return client.exits().then((raw) => verifySignedRelayList(raw, serverPins));
+    return client
+      .exits()
+      .then((raw) => acceptSignedRelayList(raw, { pins: serverPins, generationStore, now: now() }));
   }
   return new SignedDocumentReader({
     client,
     channel: channel ?? productChannel,
     anchorStore: fileAnchorStore(join(stateRoot(config), 'anchors.json')),
+    generationStores: { relayList: generationStore },
+    now,
     serverPins,
   }).relayList();
 }
