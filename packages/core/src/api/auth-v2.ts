@@ -1,7 +1,7 @@
 import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
-import { type JsonSetEntry, entriesToJson } from '../crypto/sigsuite.js';
+import { type JsonSignatureEntry, signatureSetToJson } from '../crypto/sigset.js';
 import type { AccountKeys } from '../identity/account-keys.js';
 import { HEADER_NONCE, HEADER_TIMESTAMP } from '../identity/signing.js';
 
@@ -72,7 +72,7 @@ export interface LoginRequest {
   timestamp: number;
   nonce_hex: string;
   client: string;
-  signatures: JsonSetEntry[];
+  signatures: JsonSignatureEntry[];
 }
 
 /** `POST /v2/auth/login` answer. */
@@ -153,7 +153,7 @@ export function signLogin(
     timestamp: fields.timestamp,
     nonce_hex: fields.nonceHex,
     client: fields.client,
-    signatures: entriesToJson([keys.signObject(message, hedge)]),
+    signatures: signatureSetToJson({ entries: [keys.signObject(message, hedge)] }),
   };
 }
 

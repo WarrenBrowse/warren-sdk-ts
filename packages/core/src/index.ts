@@ -45,6 +45,8 @@ export {
   sigSuiteByTextId,
 } from './crypto/sig-registry.js';
 export {
+  HEDGE_LEN,
+  HOLDER_SEED_LEN,
   type SignaturePublicKey,
   WarrenSigSetError,
   decodePublicKey,

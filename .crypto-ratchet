@@ -7,7 +7,6 @@
 # that existed when it was written, with its cause and its fix; it may only
 # shrink, and the workspace check stays red while one exists.
 ratchet warren-sdk-ts algorithm-names 57 fixed-lengths 16
-owner   warren-sdk-ts/packages/core/src/crypto/sigsuite.ts  signature suite registry, the TypeScript mirror of the engine's (R1)
 owner   warren-sdk-ts/packages/core/src/crypto/sig-registry.ts  signature suite and policy registry, the TypeScript mirror of the engine's (R1)
-owner   warren-sdk-ts/packages/core/src/crypto/signature.ts  the one verifier per signature suite (R1, R4)
+owner   warren-sdk-ts/packages/core/src/crypto/signature.ts  the one module per signature suite: every verifier, and the wallet's own derivation and signing (R1, R4, R7)
 owner   warren-sdk-ts/packages/core/src/crypto/kem-suite.ts  seal suite registry, the TypeScript mirror of the engine's (R1, R6)

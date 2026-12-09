@@ -5,26 +5,29 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_LOGIN_ROW,
   AUDIENCE_API,
   AUDIENCE_FORUM,
   AccountKeys,
   HEADER_SESSION,
   HEADER_TAG,
-  type KeySetKey,
   SDK_CLIENT_LABEL,
   SESSION_RENEW_MARGIN_SECS,
   SESSION_TTL_SECS,
   SessionCredential,
+  type TrustAnchorKey,
   WarrenAuthV2Error,
-  coversLoginRow,
-  entriesFromJson,
+  decodePublicKey,
+  evaluateSignatureSet,
   isCountableClientLabel,
   loginMessage,
   parseAuthRefusal,
   parseSessionGrant,
   requestMessage,
   sessionHeaders,
+  sigSuiteByTextId,
   signLogin,
+  signatureSetFromJson,
 } from '../src/index.js';
 import { synth } from './fixtures/synth.js';
 
@@ -48,17 +51,21 @@ function base64url(bytes: Uint8Array): string {
 
 function anchorKeys(keySet: {
   keys: { alg: string; purpose: string; public_key_hex: string }[];
-}): KeySetKey[] {
-  const ids: Record<string, number> = {
-    mldsa65_ed25519_sha512: 2,
-    mldsa87_ecdsa_p384_sha512: 3,
-    slh_dsa_sha2_192s: 5,
-  };
+}): TrustAnchorKey[] {
   return keySet.keys.map((k) => ({
-    alg: ids[k.alg]!,
-    purpose: k.purpose as KeySetKey['purpose'],
-    publicKey: hexToBytes(k.public_key_hex),
+    key: decodePublicKey(sigSuiteByTextId(k.alg)!.id, hexToBytes(k.public_key_hex)),
+    purpose: k.purpose as TrustAnchorKey['purpose'],
   }));
+}
+
+/** Whether `signatures` (the JSON set) cover the login row over `message`. */
+function coversLoginRow(
+  keys: readonly TrustAnchorKey[],
+  message: Uint8Array,
+  signatures: unknown,
+): boolean {
+  const set = signatureSetFromJson(signatures);
+  return evaluateSignatureSet(keys, ACCOUNT_LOGIN_ROW, message, set, 'objects') === null;
 }
 
 function fieldsOf(request: Record<string, unknown>) {
@@ -126,9 +133,9 @@ describe('authentication /v2 login (auth_v2.json)', () => {
     expect(JSON.stringify(request)).not.toBe(v.request_json);
     const message = utf8ToBytes(loginMessage(fields));
     const registered = anchorKeys(v.key_set);
-    expect(coversLoginRow(registered, message, entriesFromJson(request.signatures))).toBe(true);
+    expect(coversLoginRow(registered, message, request.signatures)).toBe(true);
     const tampered = utf8ToBytes(loginMessage({ ...fields, timestamp: NOW + 1 }));
-    expect(coversLoginRow(registered, tampered, entriesFromJson(request.signatures))).toBe(false);
+    expect(coversLoginRow(registered, tampered, request.signatures)).toBe(false);
     keys.dispose();
   });
 
@@ -146,14 +153,14 @@ describe('authentication /v2 login (auth_v2.json)', () => {
       const covered = coversLoginRow(
         anchorKeys(v.key_set),
         utf8ToBytes(loginMessage(fieldsOf(request))),
-        entriesFromJson(request.signatures),
+        request.signatures,
       );
       expect([name, covered]).toEqual([name, v.verdict === 'valid']);
     }
     const noSuite = JSON.parse(
       login('a_login_whose_entry_names_no_suite_is_malformed').request_json,
     );
-    expect(() => entriesFromJson(noSuite.signatures)).toThrow();
+    expect(() => signatureSetFromJson(noSuite.signatures)).toThrow();
   });
 });
 

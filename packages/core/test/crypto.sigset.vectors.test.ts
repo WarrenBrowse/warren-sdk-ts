@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
 import {
-  type JsonSetEntry,
+  type JsonSignatureEntry,
   type SetRefusal,
   WarrenSigSetError,
   decodeSignatureSet,
@@ -77,7 +77,7 @@ describe('signature sets (sigset_v1.json)', () => {
     for (const c of corpus.cases) {
       if (c.set_json === undefined) continue;
       const set = signatureSetFromJson(c.set_json);
-      expect(signatureSetToJson(set)).toEqual(c.set_json as JsonSetEntry[]);
+      expect(signatureSetToJson(set)).toEqual(c.set_json as JsonSignatureEntry[]);
       checkVerdict(
         c.name,
         evaluateSignatureSet(anchor, rowOf(c.row), body, set, c.verify_as),

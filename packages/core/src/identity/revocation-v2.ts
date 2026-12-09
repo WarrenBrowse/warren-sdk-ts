@@ -1,20 +1,21 @@
 import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import type { DeviceId } from '../api/dto.js';
+import { SIG_SUITE_ACCOUNT_HASH_ANCHOR, SIG_SUITE_WALLET } from '../crypto/sig-registry.js';
 import {
-  type JsonSetEntry,
-  type KeySetKey,
-  SUITE_ACCOUNT_HASH_ANCHOR,
-  SUITE_WALLET,
-  type SetEntry,
-  type Statement,
-  coversAccountSuccessionRow,
-  coversLoginRow,
-  decodeSigned,
-  decodeStatement,
-  entriesFromJson,
-} from '../crypto/sigsuite.js';
+  type JsonSignatureEntry,
+  type SignatureSet,
+  type TrustAnchorKey,
+  evaluateSignatureSet,
+  signatureSetFromJson,
+} from '../crypto/sigset.js';
+import {
+  type SignedSuccession,
+  type SuccessionStatement,
+  decodeSignedSuccession,
+  decodeSuccessionStatement,
+} from '../crypto/succession.js';
 import { deviceIdBytes } from '../device/index.js';
-import type { KeySet } from './account-keys.js';
+import { ACCOUNT_LOGIN_ROW, ACCOUNT_SUCCESSION_ROW, type KeySet } from './account-keys.js';
 import { ACCOUNT_ID_LEN } from './ss58.js';
 
 const DOMAIN_V2 = utf8ToBytes('warren/device-revocation/v2');
@@ -25,7 +26,7 @@ const DOMAIN_V2 = utf8ToBytes('warren/device-revocation/v2');
  */
 export interface DeviceRevocationV2 {
   revoked_at_unix_secs: number;
-  signatures: JsonSetEntry[];
+  signatures: JsonSignatureEntry[];
   /**
    * The account's signed succession statements (hex) of generations 2 up to
    * the one that signed, in order; absent at generation 1. Frozen by
@@ -75,16 +76,18 @@ export function verifyRevocationV2(
   if (!Array.isArray(history) || !history.every((entry) => typeof entry === 'string')) {
     return 'malformed';
   }
-  let entries: SetEntry[];
+  let set: SignatureSet;
   try {
-    entries = entriesFromJson(signatures);
+    set = signatureSetFromJson(signatures);
   } catch {
     return 'malformed';
   }
   const signer = keySetThatSigned(keys, history as string[]);
   if (typeof signer === 'string') return signer;
   const message = revocationMessageV2(signer.accountId, deviceId, at);
-  return coversLoginRow(signer.keys, message, entries) ? 'valid' : 'bad_signature';
+  return evaluateSignatureSet(signer.keys, ACCOUNT_LOGIN_ROW, message, set, 'objects') === null
+    ? 'valid'
+    : 'bad_signature';
 }
 
 /**
@@ -102,13 +105,12 @@ export function keySetThatSigned(
 ): KeySet | 'malformed' | 'bad_signature' {
   let reached = keys;
   for (const text of history) {
-    let statement: Uint8Array;
-    let entries: SetEntry[];
-    let decoded: Statement;
+    let signed: SignedSuccession;
+    let decoded: SuccessionStatement;
     try {
       if (!/^(?:[0-9a-f]{2})*$/.test(text)) return 'malformed';
-      ({ statement, entries } = decodeSigned(hexToBytes(text)));
-      decoded = decodeStatement(statement);
+      signed = decodeSignedSuccession(hexToBytes(text));
+      decoded = decodeSuccessionStatement(signed.statement);
     } catch {
       return 'malformed';
     }
@@ -117,7 +119,13 @@ export function keySetThatSigned(
       decoded.generation !== reached.generation + 1 ||
       !equalBytes(decoded.subject, reached.accountId) ||
       !isAccountKeySet(decoded.keys) ||
-      !coversAccountSuccessionRow(reached.keys, statement, entries)
+      evaluateSignatureSet(
+        reached.keys,
+        ACCOUNT_SUCCESSION_ROW,
+        signed.statement,
+        signed.signatures,
+        'succession',
+      ) !== null
     ) {
       return 'bad_signature';
     }
@@ -127,12 +135,13 @@ export function keySetThatSigned(
 }
 
 /** One composite key that signs objects and one anchor that signs successions only. */
-function isAccountKeySet(keys: readonly KeySetKey[]): boolean {
+function isAccountKeySet(keys: readonly TrustAnchorKey[]): boolean {
   return (
     keys.length === 2 &&
-    keys.filter((k) => k.purpose === 'objects' && k.alg === SUITE_WALLET).length === 1 &&
-    keys.filter((k) => k.purpose === 'succession_only' && k.alg === SUITE_ACCOUNT_HASH_ANCHOR)
-      .length === 1
+    keys.filter((k) => k.purpose === 'objects' && k.key.alg === SIG_SUITE_WALLET.id).length === 1 &&
+    keys.filter(
+      (k) => k.purpose === 'succession_only' && k.key.alg === SIG_SUITE_ACCOUNT_HASH_ANCHOR.id,
+    ).length === 1
   );
 }
 

@@ -5,22 +5,22 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
 import {
-  ALG_ED25519_LEGACY,
-  ALG_MLDSA65_ED25519,
-  ALG_SLH_DSA_SHA2_192S,
-} from '../src/crypto/sigsuite.js';
-import {
+  ACCOUNT_LOGIN_ROW,
   AccountKeys,
-  type KeySetKey,
-  type SetEntry,
-  boundMessage,
-  coversLoginRow,
+  SIG_SUITE_ACCOUNT_HASH_ANCHOR,
+  SIG_SUITE_FROZEN_FORMATS,
+  SIG_SUITE_WALLET,
+  type SignatureSet,
+  type SuccessionStatement,
+  type TrustAnchorKey,
   decodeAddress,
-  decodeSigned,
-  decodeStatement,
-  encodeStatement,
-  keyId,
+  decodeSignedSuccession,
+  decodeSuccessionStatement,
+  encodeSuccessionStatement,
+  evaluateSignatureSet,
+  keyIdOf,
   seedFromMnemonic,
+  signatureSetMessage,
 } from '../src/index.js';
 import { synth } from './fixtures/synth.js';
 
@@ -62,11 +62,11 @@ function verifyAccountRegistration(subject: string, signedHex: string): string |
   const form = subject.startsWith('wq') ? 'keyset' : 'legacy';
   const accountId = decodeAddress(subject, form === 'keyset' ? KEYSET_PREFIX : LEGACY_PREFIX);
   let statement: Uint8Array;
-  let entries: SetEntry[];
-  let decoded: ReturnType<typeof decodeStatement>;
+  let signatures: SignatureSet;
+  let decoded: SuccessionStatement;
   try {
-    ({ statement, entries } = decodeSigned(hexToBytes(signedHex)));
-    decoded = decodeStatement(statement);
+    ({ statement, signatures } = decodeSignedSuccession(hexToBytes(signedHex)));
+    decoded = decodeSuccessionStatement(statement);
   } catch {
     return 'malformed';
   }
@@ -76,29 +76,36 @@ function verifyAccountRegistration(subject: string, signedHex: string): string |
   const anchors = decoded.keys.filter((k) => k.purpose === 'succession_only');
   const shapeOk =
     objects.length === 1 &&
-    objects[0]!.alg === ALG_MLDSA65_ED25519 &&
+    objects[0]!.key.alg === SIG_SUITE_WALLET.id &&
     anchors.length === 1 &&
-    anchors[0]!.alg === ALG_SLH_DSA_SHA2_192S;
+    anchors[0]!.key.alg === SIG_SUITE_ACCOUNT_HASH_ANCHOR.id;
   if (!shapeOk) return 'bad_key_set';
   if (form === 'legacy') {
-    const addressId = keyId(ALG_ED25519_LEGACY, accountId);
-    const signedByAddress = entries.some(
+    const frozen = SIG_SUITE_FROZEN_FORMATS.id;
+    const addressId = keyIdOf({ alg: frozen, bytes: accountId });
+    const signedByAddress = signatures.entries.some(
       (e) =>
-        e.alg === ALG_ED25519_LEGACY &&
+        e.alg.kind === 'known' &&
+        e.alg.id === frozen &&
         equal(e.keyId, addressId) &&
-        ed25519.verify(e.signature, boundMessage(statement), accountId),
+        ed25519.verify(e.signature, signatureSetMessage(statement), accountId),
     );
     if (!signedByAddress) return 'missing_address_signature';
   } else if (!equal(keysetAccountId(decoded.keys), accountId)) {
     return 'wrong_subject';
   }
-  if (!coversLoginRow(decoded.keys, statement, entries)) return 'missing_proof_of_possession';
+  if (evaluateSignatureSet(decoded.keys, ACCOUNT_LOGIN_ROW, statement, signatures, 'objects')) {
+    return 'missing_proof_of_possession';
+  }
   return null;
 }
 
-function keysetAccountId(keys: readonly KeySetKey[]): Uint8Array {
+function keysetAccountId(keys: readonly TrustAnchorKey[]): Uint8Array {
   return sha256(
-    concatBytes(utf8ToBytes('warren/account-id/v2'), encodeStatement(new Uint8Array(0), 1, keys)),
+    concatBytes(
+      utf8ToBytes('warren/account-id/v2'),
+      encodeSuccessionStatement({ subject: new Uint8Array(0), generation: 1, keys }),
+    ),
   );
 }
 

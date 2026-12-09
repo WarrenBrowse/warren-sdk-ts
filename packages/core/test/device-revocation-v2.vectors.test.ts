@@ -5,8 +5,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AccountKeys,
   type KeySet,
-  type KeySetKey,
+  type TrustAnchorKey,
   decodeAddress,
+  decodePublicKey,
   parseDeviceId,
   revocationMessageV2,
   seedFromMnemonic,
@@ -33,10 +34,9 @@ function keySetOf(v: {
     accountId: decodeAddress(v.subject),
     generation: v.generation,
     keys: v.keys.map(
-      (k): KeySetKey => ({
-        alg: SUITES[k.alg]!,
-        purpose: k.purpose as KeySetKey['purpose'],
-        publicKey: hexToBytes(k.public_key_hex),
+      (k): TrustAnchorKey => ({
+        key: decodePublicKey(SUITES[k.alg]!, hexToBytes(k.public_key_hex)),
+        purpose: k.purpose as TrustAnchorKey['purpose'],
       }),
     ),
   };

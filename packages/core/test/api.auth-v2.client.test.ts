@@ -5,8 +5,8 @@ import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
-import { ALG_ED25519_LEGACY } from '../src/crypto/sigsuite.js';
 import {
+  ACCOUNT_LOGIN_ROW,
   AUDIENCE_API,
   AccountKeys,
   AccountSession,
@@ -18,17 +18,18 @@ import {
   REGISTRATION_RETRY_MAX_SECS,
   SDK_CLIENT_LABEL,
   SDK_VERSION,
+  SIG_SUITE_FROZEN_FORMATS,
   WarrenApiClient,
   WarrenApiError,
-  boundMessage,
-  coversLoginRow,
-  decodeSigned,
-  decodeStatement,
-  entriesFromJson,
-  keyId,
+  decodeSignedSuccession,
+  decodeSuccessionStatement,
+  evaluateSignatureSet,
+  keyIdOf,
   loginMessage,
   parseDeviceId,
   requestMessage,
+  signatureSetFromJson,
+  signatureSetMessage,
 } from '../src/index.js';
 
 const SEED = hexToBytes('42'.repeat(32));
@@ -111,7 +112,10 @@ function fakeServer(options: ServerOptions = {}) {
             client: login.client,
           }),
         );
-        if (!coversLoginRow(accountKeySet().keys, message, entriesFromJson(login.signatures))) {
+        const set = signatureSetFromJson(login.signatures);
+        if (
+          evaluateSignatureSet(accountKeySet().keys, ACCOUNT_LOGIN_ROW, message, set, 'objects')
+        ) {
           return answer(401, { error: 'bad_signature' });
         }
         if (state.closed) return answer(401, { error: 'account_closed' });
@@ -131,15 +135,24 @@ function fakeServer(options: ServerOptions = {}) {
         }
         const body = JSON.parse(req.body);
         expect(body.subject).toBe(ACCOUNT.address());
-        const { statement, entries } = decodeSigned(hexToBytes(body.statement_hex));
-        const decoded = decodeStatement(statement);
+        const { statement, signatures } = decodeSignedSuccession(hexToBytes(body.statement_hex));
+        const decoded = decodeSuccessionStatement(statement);
         const address = ACCOUNT.addressPublicKey();
         expect(bytesToHex(decoded.subject)).toBe(bytesToHex(address));
         expect(decoded.generation).toBe(1);
-        const byAddress = entries.find((e) => e.alg === ALG_ED25519_LEGACY);
-        expect(bytesToHex(byAddress!.keyId)).toBe(bytesToHex(keyId(ALG_ED25519_LEGACY, address)));
-        expect(ed25519.verify(byAddress!.signature, boundMessage(statement), address)).toBe(true);
-        expect(coversLoginRow(decoded.keys, statement, entries)).toBe(true);
+        const frozen = SIG_SUITE_FROZEN_FORMATS.id;
+        const byAddress = signatures.entries.find(
+          (e) => e.alg.kind === 'known' && e.alg.id === frozen,
+        );
+        expect(bytesToHex(byAddress!.keyId)).toBe(
+          bytesToHex(keyIdOf({ alg: frozen, bytes: address })),
+        );
+        expect(ed25519.verify(byAddress!.signature, signatureSetMessage(statement), address)).toBe(
+          true,
+        );
+        expect(
+          evaluateSignatureSet(decoded.keys, ACCOUNT_LOGIN_ROW, statement, signatures, 'objects'),
+        ).toBeNull();
         state.registered = true;
         return answer(200, { generation: 1 });
       }

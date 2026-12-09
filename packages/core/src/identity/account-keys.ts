@@ -1,23 +1,27 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils';
 import {
+  PolicyRow,
+  SIG_POLICY_HYBRID,
+  SIG_POLICY_HYBRID_WITH_HASH_ANCHOR,
+  SIG_SUITE_ACCOUNT_HASH_ANCHOR,
+  SIG_SUITE_FROZEN_FORMATS,
+  SIG_SUITE_WALLET,
+} from '../crypto/sig-registry.js';
+import {
   type CompositeKey,
   HOLDER_SEED_LEN,
-  type KeySetKey,
-  SUITE_ACCOUNT_HASH_ANCHOR,
-  SUITE_FROZEN_FORMATS,
-  SUITE_WALLET,
-  type SetEntry,
+  type SignaturePublicKey,
   anchorPublicKeyFromMaterial,
-  boundMessage,
   compositeKeyFromMaterial,
   compositeSign,
+  decodePublicKey,
   deriveKeyMaterial,
-  encodeSigned,
-  encodeStatement,
-  keyId,
+  keyIdOf,
   wipeCompositeKey,
-} from '../crypto/sigsuite.js';
+} from '../crypto/signature.js';
+import { type SignatureEntry, type TrustAnchorKey, signatureSetMessage } from '../crypto/sigset.js';
+import { encodeSignedSuccession, encodeSuccessionStatement } from '../crypto/succession.js';
 import { type WarrenKeyPair, keyPairFromSeed } from './derivation.js';
 import { encodeAddress } from './ss58.js';
 
@@ -26,6 +30,33 @@ const ACCOUNT_KEY_CLASS = 'identity';
 
 /** The holder kind of an account, as the `/v2` requests name it. */
 export const ACCOUNT_KIND = 'account';
+
+/**
+ * The row a login, a device revocation or any other object of an account is
+ * verified under: the wallet composite, alone (warren-contract
+ * `HolderKind::login_row`).
+ */
+export const ACCOUNT_LOGIN_ROW: PolicyRow = PolicyRow.of(
+  SIG_POLICY_HYBRID,
+  [SIG_SUITE_WALLET.id],
+  [SIG_SUITE_WALLET.id],
+);
+
+/**
+ * The row a succession of an account's key set is verified under: the
+ * wallet composite and the account's hash-based anchor together
+ * (warren-contract `HolderKind::succession_row`).
+ */
+export const ACCOUNT_SUCCESSION_ROW: PolicyRow = PolicyRow.of(
+  SIG_POLICY_HYBRID_WITH_HASH_ANCHOR,
+  [SIG_SUITE_WALLET.id, SIG_SUITE_ACCOUNT_HASH_ANCHOR.id],
+  [SIG_SUITE_WALLET.id, SIG_SUITE_ACCOUNT_HASH_ANCHOR.id],
+);
+
+/** The signature set entry of `signature` by `key`. */
+function entryOf(key: SignaturePublicKey, signature: Uint8Array): SignatureEntry {
+  return { alg: { kind: 'known', id: key.alg }, keyId: keyIdOf(key), signature };
+}
 
 /**
  * A key holder's key set as a client holds it: its address and its keys,
@@ -38,7 +69,7 @@ export interface KeySet {
   /** The 32 bytes the address carries. */
   readonly accountId: Uint8Array;
   readonly generation: number;
-  readonly keys: readonly KeySetKey[];
+  readonly keys: readonly TrustAnchorKey[];
 }
 
 /** `POST /v2/keys/register` and `POST /v2/keys/succession` body. */
@@ -76,11 +107,11 @@ export class AccountKeys {
 
   private constructor(seed32: Uint8Array) {
     this.#pair = keyPairFromSeed(seed32);
-    this.#loginMaterial = deriveKeyMaterial(seed32, ACCOUNT_KEY_CLASS, SUITE_WALLET, 'objects');
+    this.#loginMaterial = deriveKeyMaterial(seed32, ACCOUNT_KEY_CLASS, SIG_SUITE_WALLET, 'objects');
     this.#anchorMaterial = deriveKeyMaterial(
       seed32,
       ACCOUNT_KEY_CLASS,
-      SUITE_ACCOUNT_HASH_ANCHOR,
+      SIG_SUITE_ACCOUNT_HASH_ANCHOR,
       'succession_only',
     );
   }
@@ -140,11 +171,10 @@ export class AccountKeys {
       accountId: this.addressPublicKey(),
       generation: 1,
       keys: [
-        { alg: SUITE_WALLET, purpose: 'objects', publicKey: this.loginPublicKey() },
+        { key: decodePublicKey(SIG_SUITE_WALLET.id, this.loginPublicKey()), purpose: 'objects' },
         {
-          alg: SUITE_ACCOUNT_HASH_ANCHOR,
+          key: decodePublicKey(SIG_SUITE_ACCOUNT_HASH_ANCHOR.id, this.anchorPublicKey()),
           purpose: 'succession_only',
-          publicKey: this.anchorPublicKey(),
         },
       ],
     };
@@ -154,13 +184,12 @@ export class AccountKeys {
    * One signature-set entry of the login key over `body`, hedged with `hedge`
    * (fresh CSPRNG bytes when absent).
    */
-  signObject(body: Uint8Array, hedge?: Uint8Array): SetEntry {
+  signObject(body: Uint8Array, hedge?: Uint8Array): SignatureEntry {
     const key = this.#live().#loginKey();
-    return {
-      alg: SUITE_WALLET,
-      keyId: keyId(SUITE_WALLET, key.publicKey),
-      signature: compositeSign(key, boundMessage(body), hedge),
-    };
+    return entryOf(
+      { alg: SIG_SUITE_WALLET.id, bytes: key.publicKey },
+      compositeSign(key, signatureSetMessage(body), hedge),
+    );
   }
 
   /**
@@ -171,14 +200,19 @@ export class AccountKeys {
    */
   registration(loginHedge?: Uint8Array): KeyStatementRequest {
     const set = this.keySet();
-    const statement = encodeStatement(set.accountId, 1, set.keys);
-    const bound = boundMessage(statement);
-    const addressEntry: SetEntry = {
-      alg: SUITE_FROZEN_FORMATS,
-      keyId: keyId(SUITE_FROZEN_FORMATS, this.#pair.publicKey),
-      signature: ed25519.sign(bound, this.#pair.secretKey),
-    };
-    const signed = encodeSigned(statement, [addressEntry, this.signObject(statement, loginHedge)]);
+    const statement = encodeSuccessionStatement({
+      subject: set.accountId,
+      generation: 1,
+      keys: set.keys,
+    });
+    const addressEntry = entryOf(
+      { alg: SIG_SUITE_FROZEN_FORMATS.id, bytes: this.#pair.publicKey },
+      ed25519.sign(signatureSetMessage(statement), this.#pair.secretKey),
+    );
+    const signed = encodeSignedSuccession({
+      statement,
+      signatures: { entries: [addressEntry, this.signObject(statement, loginHedge)] },
+    });
     return { kind: ACCOUNT_KIND, subject: set.subject, statement_hex: bytesToHex(signed) };
   }
 
