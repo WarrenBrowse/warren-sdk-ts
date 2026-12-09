@@ -3,6 +3,8 @@ import {
   AnchorFollower,
   type AnchorStore,
   InMemoryAnchorStore,
+  InMemoryV3MarkStore,
+  type V3MarkStore,
   anchorSuccessionPath,
 } from '../discovery/anchor-trust.js';
 import {
@@ -52,6 +54,12 @@ export interface SignedDocumentReaderOptions {
    * generation, replayed at construction. Omitted: per instance.
    */
   anchorStore?: AnchorStore;
+  /**
+   * Where the `/v3` routes that served a verified document are marked, one
+   * store per API: a marked route answering `404` is refused, never read on
+   * its legacy route. Omitted: per instance.
+   */
+  v3MarkStore?: V3MarkStore;
   /** The keys the legacy relay list and directory are pinned to; omitted, the channel's. */
   serverPins?: readonly string[];
   /** The roots the legacy directory is pinned to; omitted, the channel's. */
@@ -123,6 +131,10 @@ function chainOf(raw: string, subject: string): readonly string[] {
  *   read to the legacy route and its verifier. Any other failure on `/v3`,
  *   a refused signature included, throws: a fallback there would let whoever
  *   answers for the API downgrade a client to the legacy signature.
+ * - A `/v3` route that served a document which verified and passed the
+ *   policy is marked for good, in the reader's {@link V3MarkStore}: a later
+ *   `404` there is a refusal, never a fallback. Only a party able to break
+ *   the transport can turn the answer of a server that signs into a `404`.
  * - A channel whose table holds no current anchor key reads the legacy route
  *   only, as the contract's `DirectoryTrustV3::shipped` leaves it.
  * - The first read follows each anchor's published chain
@@ -141,12 +153,17 @@ export class SignedDocumentReader {
   private readonly followers: Readonly<Record<AnchorName, AnchorFollower | null>>;
   private readonly floors: Readonly<Record<FlooredDocument, GenerationStore>>;
   private readonly now: () => number;
+  private readonly markStore: V3MarkStore;
+  /** The `/v3` routes that served a verified document: a `404` there is refused. */
+  private readonly marked: Set<string>;
   private started: Promise<void> | undefined;
 
   constructor(options: SignedDocumentReaderOptions) {
     this.options = options;
     this.client = options.client;
     this.channel = options.channel;
+    this.markStore = options.v3MarkStore ?? new InMemoryV3MarkStore();
+    this.marked = new Set(storedRoutes(this.markStore));
     this.floors = {
       relayList: options.generationStores?.relayList ?? new InMemoryGenerationStore(),
       multihopDirectory:
@@ -191,22 +208,22 @@ export class SignedDocumentReader {
    * @throws {WarrenDiscoveryError} `expired` or `rolled_back` for a list the
    * policy refuses, besides what the route and its verifier throw.
    */
-  async relayList(policy: ReadPolicy = {}): Promise<VerifiedRelayList> {
-    const list = await this.read(
+  relayList(policy: ReadPolicy = {}): Promise<VerifiedRelayList> {
+    return this.read(
       RELAY_LIST_PATH_V3,
       ['server'],
       (raw, trust) => verifyRelayListV3(raw, trust('server')),
       async () => verifySignedRelayList(await this.client.exits(), this.serverPins()),
+      (list) =>
+        holdToFloor(
+          list.generation,
+          isExpired(list, this.now()),
+          policy.generationStore ?? this.floors.relayList,
+          (code, message) => {
+            throw new WarrenDiscoveryError(code, message);
+          },
+        ),
     );
-    holdToFloor(
-      list.generation,
-      isExpired(list, this.now()),
-      policy.generationStore ?? this.floors.relayList,
-      (code, message) => {
-        throw new WarrenDiscoveryError(code, message);
-      },
-    );
-    return list;
   }
 
   /**
@@ -216,21 +233,7 @@ export class SignedDocumentReader {
    * directory the policy refuses, besides what the route and its verifier
    * throw.
    */
-  async multihopDirectory(policy: ReadPolicy = {}): Promise<VerifiedDirectory | null> {
-    const directory = await this.readDirectory();
-    if (directory === null) return null;
-    holdToFloor(
-      directory.generation,
-      isDirectoryExpired(directory, this.now()),
-      policy.generationStore ?? this.floors.multihopDirectory,
-      (code, message) => {
-        throw new WarrenDirectoryError(code, message);
-      },
-    );
-    return directory;
-  }
-
-  private readDirectory(): Promise<VerifiedDirectory | null> {
+  multihopDirectory(policy: ReadPolicy = {}): Promise<VerifiedDirectory | null> {
     return this.read<VerifiedDirectory | null>(
       MULTIHOP_DIRECTORY_PATH_V3,
       ['server', 'multihopRoot'],
@@ -244,6 +247,17 @@ export class SignedDocumentReader {
         return raw === null
           ? null
           : verifyMultihopDirectory(raw, this.serverPins(), this.rootPins());
+      },
+      (directory) => {
+        if (directory === null) return;
+        holdToFloor(
+          directory.generation,
+          isDirectoryExpired(directory, this.now()),
+          policy.generationStore ?? this.floors.multihopDirectory,
+          (code, message) => {
+            throw new WarrenDirectoryError(code, message);
+          },
+        );
       },
     );
   }
@@ -292,19 +306,66 @@ export class SignedDocumentReader {
     return this.options.rootPins ?? multihopRootPubkeysFor(this.channel);
   }
 
+  /**
+   * Reads the document of the `/v3` route `path`, or of its legacy route on
+   * a `404` while `path` is unmarked, and holds it to `accept` whichever
+   * route served it. A `/v3` document that verified and passed `accept`
+   * marks `path`.
+   */
   private async read<T>(
     path: string,
     anchors: readonly AnchorName[],
     verify: (raw: string, trust: (anchor: AnchorName) => EnvelopeTrust) => T,
     legacy: () => Promise<T>,
+    accept: (document: T) => void = () => undefined,
   ): Promise<T> {
-    if (anchors.some((anchor) => this.followers[anchor] === null)) return legacy();
+    const fromLegacy = async (): Promise<T> => {
+      const document = await legacy();
+      accept(document);
+      return document;
+    };
+    if (anchors.some((anchor) => this.followers[anchor] === null)) return fromLegacy();
     await this.start();
     const raw = await this.client.document(path);
-    if (raw === null) return legacy();
+    if (raw === null) {
+      if (this.marked.has(path)) {
+        throw new WarrenApiError(
+          'server',
+          `${path} answered 404 after it served a verified document`,
+          { status: 404 },
+        );
+      }
+      return fromLegacy();
+    }
+    const document = await this.verifyFollowing(raw, anchors, verify);
+    accept(document);
+    this.mark(path);
+    return document;
+  }
+
+  /** Marks `path` for good, in memory first: a store that cannot be written keeps it for this reader. */
+  private mark(path: string): void {
+    if (this.marked.has(path)) return;
+    this.marked.add(path);
+    try {
+      this.markStore.storeRoutes([...this.marked].sort());
+    } catch {
+      // Nothing of the store's error (a path, a user name) goes further.
+    }
+  }
+
+  /**
+   * Verifies `raw` under the held anchors; one refused under them follows
+   * their chains and is verified once more if they moved.
+   */
+  private async verifyFollowing<T>(
+    raw: string,
+    anchors: readonly AnchorName[],
+    verify: (raw: string, trust: (anchor: AnchorName) => EnvelopeTrust) => T,
+  ): Promise<T> {
     const trust = (anchor: AnchorName): EnvelopeTrust => {
       const follower = this.followers[anchor];
-      if (follower === null) throw new Error('unreachable: checked above');
+      if (follower === null) throw new Error('unreachable: read() checked every anchor');
       return follower.trust();
     };
     // The generations the document is verified under: a read running beside
@@ -341,6 +402,20 @@ export class SignedDocumentReader {
       if (raw === null) continue;
       follower.follow(chainOf(raw, follower.subject));
     }
+  }
+}
+
+/**
+ * The routes `store` holds, none when it cannot be read, as a floor that
+ * cannot be read counts as none. Paths this build does not read are kept,
+ * for a build that does.
+ */
+function storedRoutes(store: V3MarkStore): readonly string[] {
+  try {
+    const routes = store.loadRoutes();
+    return Array.isArray(routes) ? routes.filter((r): r is string => typeof r === 'string') : [];
+  } catch {
+    return [];
   }
 }
 

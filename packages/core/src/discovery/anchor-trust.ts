@@ -110,6 +110,34 @@ export class InMemoryAnchorStore implements AnchorStore {
   }
 }
 
+/**
+ * Persists the `/v3` routes that served a verified document: the sorted list
+ * of their paths, public and secret-free. A marked route only rises: once
+ * the server served a verified `/v3` document there, a later `404` on it is
+ * a refusal instead of a fallback to the legacy route, since only a party
+ * able to break the transport can turn that answer into a `404`. One store
+ * per API: each API publishes its own routes.
+ */
+export interface V3MarkStore {
+  /** The routes stored, if any. */
+  loadRoutes(): readonly string[] | undefined;
+  /** Records `routes`, the sorted list of every route marked so far. */
+  storeRoutes(routes: readonly string[]): void;
+}
+
+/** Process-memory {@link V3MarkStore}: a mark holds only within one run. */
+export class InMemoryV3MarkStore implements V3MarkStore {
+  private routes: readonly string[] | undefined;
+
+  loadRoutes(): readonly string[] | undefined {
+    return this.routes;
+  }
+
+  storeRoutes(routes: readonly string[]): void {
+    this.routes = [...routes];
+  }
+}
+
 /** What one pass over a chain did. */
 export interface FollowOutcome {
   /** The anchor reached a newer generation. */

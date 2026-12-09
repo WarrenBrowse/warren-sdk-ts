@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  BROWSER_PROXY_DIRECTORY_PATH,
   ENVELOPE_SCHEMAS,
   type HttpRequest,
   type HttpResponse,
   type HttpTransport,
   InMemoryAnchorStore,
   InMemoryGenerationStore,
+  InMemoryV3MarkStore,
   MAX_ENVELOPE_LEN,
   SESSION_TOKEN_DIRECTORY_PATH,
   SignedDocumentReader,
@@ -318,13 +320,13 @@ describe('SignedDocumentReader: the relay list is held to its expiry and its flo
   });
 
   it('keeps a floor of its own across reads when none is handed to it', async () => {
-    // A 404 after a /v3 list takes the read to the legacy list, generation 1.
+    // The second list is an older generation the same anchor signed.
+    const older = listBody.replace('"generation":42', '"generation":41');
     const { client } = api({
-      '/v3/exits': (n) =>
-        n === 1
-          ? { status: 200, body: envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]) }
-          : { status: 404, body: '' },
-      '/v1/exits': ok(legacyList),
+      '/v3/exits': (n) => ({
+        status: 200,
+        body: envelope(ENVELOPE_SCHEMAS.relayListV3, n === 1 ? listBody : older, [server]),
+      }),
     });
     const docs = reader(client);
     expect((await docs.relayList()).generation).toBe(42);
@@ -485,6 +487,36 @@ describe('SignedDocumentReader: the multi-hop directory', () => {
     expect(fresh.loadFloor()).toBe(5);
   });
 
+  it('refuses a 404 on /v3 once it served a verified directory, and reads neither /v2 nor /v1', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const { client, asked } = api({
+      [v3]: (n) => (n === 1 ? { status: 200, body: mint(nodes) } : { status: 404, body: '' }),
+      [v2]: ok(legacy.signed_json),
+      [v1]: ok(legacy.signed_json),
+    });
+    const docs = directoryReader(client, { v3MarkStore: marks });
+    expect((await docs.multihopDirectory())?.generation).toBe(5);
+    await expect(docs.multihopDirectory()).rejects.toMatchObject({
+      name: 'WarrenApiError',
+      status: 404,
+    });
+    expect(documentsAsked(asked)).toEqual([v3, v3]);
+    expect(marks.loadRoutes()).toEqual([v3]);
+  });
+
+  it('marks no route for a directory refused by its expiry, so a later 404 still falls back', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const { client, asked } = api({
+      [v3]: (n) => (n === 1 ? { status: 200, body: mint(nodes) } : { status: 404, body: '' }),
+      [v2]: ok(legacy.signed_json),
+    });
+    const docs = directoryReader(client, { v3MarkStore: marks, now: () => 200 });
+    await expect(docs.multihopDirectory()).rejects.toMatchObject({ code: 'expired' });
+    expect(marks.loadRoutes()).toBeUndefined();
+    expect((await docs.multihopDirectory())?.generation).toBe(7);
+    expect(documentsAsked(asked)).toEqual([v3, v3, v2]);
+  });
+
   it('holds the legacy directory to the same expiry and floor', async () => {
     const { client } = api({ [v2]: ok(legacy.signed_json) });
     await expect(
@@ -495,5 +527,193 @@ describe('SignedDocumentReader: the multi-hop directory', () => {
         generationStores: { multihopDirectory: floorAt(8) },
       }).multihopDirectory(),
     ).rejects.toMatchObject({ code: 'rolled_back' });
+  });
+});
+
+describe('SignedDocumentReader: a /v3 route that served a verified document never falls back again', () => {
+  const v3ListBody = () => envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]);
+  /** `/v3/exits` answers each read in turn: a verified list, a 404, or the body given. */
+  const exitsInTurn =
+    (...answers: (string | 404)[]): Route =>
+    (n) => {
+      const answer = answers[n - 1] ?? 404;
+      return answer === 404 ? { status: 404, body: '' } : { status: 200, body: answer };
+    };
+  const issuerBody = (path: string) =>
+    envelope(
+      ENVELOPE_SCHEMAS.issuerDirectoryV3,
+      JSON.stringify({ path, directory: '{"keys":[1]}', signed_at: 1, expires_at: 901 }),
+      [server],
+    );
+
+  it('refuses a 404 on /v3/exits after a verified list, and reads no legacy route', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const { client, asked } = api({
+      '/v3/exits': exitsInTurn(v3ListBody(), 404),
+      '/v1/exits': ok(legacyList),
+    });
+    const docs = reader(client, undefined, { v3MarkStore: marks });
+    expect((await docs.relayList()).generation).toBe(42);
+    await expect(docs.relayList()).rejects.toMatchObject({ name: 'WarrenApiError', status: 404 });
+    expect(asked).not.toContain('/v1/exits');
+    expect(marks.loadRoutes()).toEqual(['/v3/exits']);
+  });
+
+  it.each([
+    [
+      '/v3/tokens/keys',
+      SESSION_TOKEN_DIRECTORY_PATH,
+      (d: SignedDocumentReader) => d.tokenDirectory(),
+    ],
+    [
+      '/v3/browser-proxy/keys',
+      BROWSER_PROXY_DIRECTORY_PATH,
+      (d: SignedDocumentReader) => d.browserProxyDirectory(),
+    ],
+  ])(
+    'refuses a 404 on %s after a verified directory, and reads no legacy route',
+    async (route, legacyPath, read) => {
+      const { client, asked } = api({
+        [route]: exitsInTurn(issuerBody(legacyPath), 404),
+        [legacyPath]: ok('{"keys":[]}'),
+      });
+      const docs = reader(client);
+      expect(await read(docs)).toEqual({ keys: [1] });
+      await expect(read(docs)).rejects.toMatchObject({ name: 'WarrenApiError', status: 404 });
+      expect(asked).not.toContain(legacyPath);
+    },
+  );
+
+  it('still falls back on a 404 before any verified /v3 document, and marks nothing', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const { client, asked } = api({ '/v1/exits': ok(legacyList) });
+    const docs = reader(client, undefined, { v3MarkStore: marks });
+    expect((await docs.relayList()).generation).toBe(1);
+    expect((await docs.relayList()).generation).toBe(1);
+    expect(asked.filter((p) => p === '/v1/exits').length).toBe(2);
+    expect(marks.loadRoutes()).toBeUndefined();
+  });
+
+  it('keeps the mark across a restart through its store', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const { client } = api({ '/v3/exits': ok(v3ListBody()) });
+    await reader(client, undefined, { v3MarkStore: marks }).relayList();
+    const { client: restarted, asked } = api({ '/v1/exits': ok(legacyList) });
+    await expect(
+      reader(restarted, undefined, { v3MarkStore: marks }).relayList(),
+    ).rejects.toMatchObject({ name: 'WarrenApiError', status: 404 });
+    expect(asked).not.toContain('/v1/exits');
+  });
+
+  const forged = () => {
+    const doc = JSON.parse(v3ListBody());
+    doc.body = doc.body.replace('"generation":42', '"generation":43');
+    return JSON.stringify(doc);
+  };
+  it.each([
+    ['a forged list', forged, {}],
+    ['an expired list', v3ListBody, { now: () => 1_800_086_400 }],
+    ['a list below the floor', v3ListBody, { generationStores: { relayList: floorAt(43) } }],
+  ] as const)(
+    'marks no route for %s, so a later 404 still falls back',
+    async (_case, body, extra) => {
+      const marks = new InMemoryV3MarkStore();
+      const { client, asked } = api({
+        '/v3/exits': exitsInTurn(body(), 404),
+        '/v1/exits': ok(legacyList),
+      });
+      const docs = reader(client, undefined, { v3MarkStore: marks, ...extra });
+      await expect(docs.relayList()).rejects.toBeInstanceOf(Error);
+      expect(marks.loadRoutes()).toBeUndefined();
+      // The legacy list may be refused in turn (expired, below the floor): reading it is what counts.
+      await docs.relayList().catch(() => undefined);
+      expect(asked).toContain('/v1/exits');
+    },
+  );
+
+  it('keeps the mark of each route to that route', async () => {
+    const { client, asked } = api({
+      '/v3/exits': ok(v3ListBody()),
+      '/v1/tokens/keys': ok('{"keys":[]}'),
+    });
+    const docs = reader(client);
+    await docs.relayList();
+    expect(await docs.tokenDirectory()).toEqual({ keys: [] });
+    expect(asked).toContain('/v1/tokens/keys');
+  });
+
+  it('stores every route it marked, sorted, with the ones it does not know', async () => {
+    const marks = new InMemoryV3MarkStore();
+    marks.storeRoutes(['/v9/later', '/v3/tokens/keys']);
+    const { client, asked } = api({
+      '/v3/exits': ok(v3ListBody()),
+      '/v1/tokens/keys': ok('{"keys":[]}'),
+    });
+    const docs = reader(client, undefined, { v3MarkStore: marks });
+    await docs.relayList();
+    expect(marks.loadRoutes()).toEqual(['/v3/exits', '/v3/tokens/keys', '/v9/later']);
+    await expect(docs.tokenDirectory()).rejects.toMatchObject({ status: 404 });
+    expect(asked).not.toContain('/v1/tokens/keys');
+  });
+
+  it('reads a store it cannot read as no mark, and keeps a mark it cannot write for its own life', async () => {
+    const broken = {
+      loadRoutes(): readonly string[] {
+        throw new Error('EACCES: permission denied, open /home/someone/marks.json');
+      },
+      storeRoutes(): void {
+        throw new Error('EROFS: read-only file system');
+      },
+    };
+    const { client, asked } = api({
+      '/v3/exits': exitsInTurn(404, v3ListBody(), 404),
+      '/v1/exits': ok(legacyList),
+    });
+    const docs = reader(client, undefined, { v3MarkStore: broken });
+    expect((await docs.relayList()).generation).toBe(1);
+    expect((await docs.relayList()).generation).toBe(42);
+    await expect(docs.relayList()).rejects.toMatchObject({ status: 404 });
+    expect(asked.filter((p) => p === '/v1/exits').length).toBe(1);
+  });
+
+  it('reads only the paths of a stored list', async () => {
+    const stored: (readonly string[])[] = [];
+    const marks = {
+      loadRoutes: () => [7, '/v3/exits'] as never,
+      storeRoutes: (routes: readonly string[]) => {
+        stored.push(routes);
+      },
+    };
+    const { client } = api({
+      '/v1/exits': ok(legacyList),
+      '/v3/tokens/keys': ok(issuerBody(SESSION_TOKEN_DIRECTORY_PATH)),
+    });
+    const docs = reader(client, undefined, { v3MarkStore: marks });
+    await expect(docs.relayList()).rejects.toMatchObject({ status: 404 });
+    await docs.tokenDirectory();
+    expect(stored).toEqual([['/v3/exits', '/v3/tokens/keys']]);
+  });
+
+  it('marks no succession route it followed', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const chain = (...names: string[]) =>
+      JSON.stringify({ subject: 'warren/test-anchor', statements_hex: names.map(st) });
+    const { client } = api({
+      '/v3/exits': ok(envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [holder('succ-c1')])),
+      '/v3/anchors/server/succession': (n) => ({
+        status: 200,
+        body: n === 1 ? chain() : chain('st1'),
+      }),
+    });
+    const docs = new SignedDocumentReader({
+      client,
+      channel: 'beta',
+      anchors: { server: vectorAnchorOf(generationZero) },
+      v3MarkStore: marks,
+      now: () => LIST_NOW,
+    });
+    expect((await docs.relayList()).generation).toBe(42);
+    expect(docs.anchorGeneration('server')).toBe(1);
+    expect(marks.loadRoutes()).toEqual(['/v3/exits']);
   });
 });

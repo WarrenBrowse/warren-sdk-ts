@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  API_BASE_URL_BY_CHANNEL,
   type HttpTransport,
   MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL,
   SERVER_PUBKEYS_HEX_BY_CHANNEL,
@@ -17,11 +18,14 @@ import {
   type ProxyFatalCause,
   type ProxyMetrics,
   fileGenerationStore,
+  fileV3MarkStore,
+  v3MarkFileName,
 } from '@warrenbrowse/sdk-node';
 import { describe, expect, it } from 'vitest';
 import {
   hostRelayList,
   hostTunnelFactory,
+  hostV3MarkPath,
   relayListFloorPath,
   resolveServerPins,
 } from '../src/host/run.js';
@@ -273,6 +277,29 @@ describe('the Node host relay list', () => {
     await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
       code: 'rolled_back',
     });
+  });
+
+  it('keeps the /v3 marks in its state directory, so a restarted host refuses a 404 on a marked route', async () => {
+    const config = { stateDir: stateDir() };
+    // What a host that verified a /v3 list under the beta anchor left behind.
+    fileV3MarkStore(hostV3MarkPath(config, 'beta')).storeRoutes(['/v3/exits']);
+    const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
+    await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
+      name: 'WarrenApiError',
+      status: 404,
+    });
+    expect(asked).not.toContain('/v1/exits');
+  });
+
+  it('keeps the /v3 marks of each API apart, beside the anchors', () => {
+    const config = { stateDir: stateDir() };
+    expect(hostV3MarkPath(config, 'prod')).not.toBe(hostV3MarkPath(config, 'beta'));
+    expect(hostV3MarkPath(config, 'beta')).toBe(
+      join(config.stateDir, 'v3-marks', v3MarkFileName(API_BASE_URL_BY_CHANNEL.beta)),
+    );
+    expect(hostV3MarkPath({ ...config, apiBase: 'https://api.example.com' }, 'beta')).toBe(
+      hostV3MarkPath({ ...config, apiBase: 'https://api.example.com' }, 'prod'),
+    );
   });
 
   it('keeps one floor per API, so a list of the beta API never holds the prod list back', async () => {

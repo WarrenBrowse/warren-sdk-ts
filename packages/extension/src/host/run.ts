@@ -23,7 +23,9 @@ import {
   fileAnchorStore,
   fileDeviceIdentityPersistence,
   fileGenerationStore,
+  fileV3MarkStore,
   proxyDatapathStatus,
+  v3MarkFileName,
 } from '@warrenbrowse/sdk-node';
 import type { ExtensionDevice, HostRequest } from '../protocol.js';
 import { NativeFrameDecoder, encodeNativeFrame } from './framing.js';
@@ -101,11 +103,26 @@ export function relayListFloorPath(
 }
 
 /**
+ * Where the `/v3` routes that served the host a verified document for
+ * `channel` are marked, beside the anchors: one file per API base, as the
+ * floors, since one host serves the extensions of every channel and a route
+ * the beta API signs says nothing of what another API serves.
+ */
+export function hostV3MarkPath(
+  config: NativeHostConfig,
+  channel: ProductChannel | undefined,
+): string {
+  return join(stateRoot(config), 'v3-marks', v3MarkFileName(hostApiBase(config, channel)));
+}
+
+/**
  * The relay list an extension of `channel` is shown. A configured pin names a
  * deployment whose anchor this build does not ship: its frozen list is read
  * under that pin. Otherwise the list is read from `/v3/exits` under the
  * channel's anchor, the anchor reached persisted beside the device files, and
- * from `/v1/exits` under the channel's pins only when `/v3` answers 404.
+ * from `/v1/exits` under the channel's pins only when `/v3` answers 404 and
+ * never served this host a verified list from that API (the marks of
+ * {@link hostV3MarkPath}).
  * Either way an expired list is refused, and so is one below the
  * anti-rollback floor kept beside the anchors, which an accepted list raises.
  * @throws {UnprovisionedAnchorError} for a channel with no key to pin.
@@ -127,6 +144,7 @@ export function hostRelayList(
     client,
     channel: channel ?? productChannel,
     anchorStore: fileAnchorStore(join(stateRoot(config), 'anchors.json')),
+    v3MarkStore: fileV3MarkStore(hostV3MarkPath(config, channel)),
     generationStores: { relayList: generationStore },
     now,
     serverPins,

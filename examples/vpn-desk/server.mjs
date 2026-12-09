@@ -70,9 +70,9 @@ try {
   throw err;
 }
 
-// In-memory stores: the anti-rollback floor and the anchor reached last for
-// this process only. A real app supplies persistent implementations
-// (`fileGenerationStore`, `fileAnchorStore`).
+// In-memory stores: the anti-rollback floor, the anchor reached last and the
+// `/v3` routes marked for this process only. A real app supplies persistent
+// implementations (`fileGenerationStore`, `fileAnchorStore`, `fileV3MarkStore`).
 const generationStore = new InMemoryGenerationStore();
 // The channel's server keys pin the datapath unless a deployment pin is given.
 const serverPins = PIN ? [PIN] : serverPubkeysFor(productChannel);

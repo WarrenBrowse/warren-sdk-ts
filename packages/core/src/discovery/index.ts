@@ -23,10 +23,12 @@ export {
   ANCHOR_SUCCESSION_ROW,
   AnchorFollower,
   InMemoryAnchorStore,
+  InMemoryV3MarkStore,
   anchorSuccessionPath,
   shippedAnchor,
   type AnchorStore,
   type FollowOutcome,
+  type V3MarkStore,
 } from './anchor-trust.js';
 export {
   NODE_DIGEST_LEN,
