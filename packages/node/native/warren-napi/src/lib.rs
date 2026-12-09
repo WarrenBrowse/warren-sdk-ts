@@ -1519,8 +1519,18 @@ fn plan_connect_with(
     }
     // The client's floor: the addon never lowers it from the SDK's default.
     let floor = warren_sdk::KemSuite::DEFAULT_FLOOR;
-    let exit = pick_exit(exits.to_vec(), relays, matched, has_resolver, floor)
-        .ok_or_else(|| err("discovery", "no cross-checked exit matched the selector"))?;
+    let exit =
+        pick_exit(exits.to_vec(), relays, matched, has_resolver, floor).ok_or_else(|| {
+            let weakest = warren_sdk::KemSuite::Dhkem;
+            if pick_exit(exits.to_vec(), relays, matched, has_resolver, weakest).is_some() {
+                // Only the floor left them out: the refusal the dial would give.
+                map_sdk_error(SdkError::Multihop(
+                    warren_sdk::transport::MultihopError::PostQuantumUnavailable,
+                ))
+            } else {
+                err("discovery", "no cross-checked exit matched the selector")
+            }
+        })?;
     let pin = (supervised && !composed_by_entry).then(|| dial_pin(query, &exit, policy));
     Ok(ConnectPlan { exit, pin })
 }
@@ -1997,6 +2007,32 @@ mod tests {
             |floor| pick_exit(vec![malformed.clone()], &only, &nl_query(), false, floor);
         assert!(malformed_pick(warren_sdk::KemSuite::Dhkem).is_none());
         assert!(malformed_pick(FLOOR).is_none());
+    }
+
+    #[test]
+    fn a_connect_whose_every_exit_is_below_the_floor_is_refused_as_the_dial_refuses_it() {
+        let mut classical = exit(1, "NL", "Amsterdam");
+        classical.exit_mlkem768_pubkey = None;
+        let plan = |exits: &[VerifiedExit]| {
+            plan_connect(
+                exits,
+                &[listed(1, true)],
+                Some(&nl_query()),
+                warren_sdk::PinPolicy::Prefer,
+                true,
+                false,
+            )
+        };
+        let refused = plan(&[classical]).expect_err("the only exit is below the floor");
+        let dial = map_sdk_error(SdkError::Multihop(
+            warren_sdk::transport::MultihopError::PostQuantumUnavailable,
+        ));
+        assert_eq!(refused.reason, dial.reason);
+
+        let mut malformed = exit(1, "NL", "Amsterdam");
+        malformed.exit_mlkem768_pubkey = Some(vec![0; 7]);
+        let none = plan(&[malformed]).expect_err("no exit offers any seal");
+        assert!(none.reason.starts_with("discovery: "), "{}", none.reason);
     }
 
     /// The floor a production connect applies.

@@ -295,10 +295,17 @@ pub fn plan_connect(
     }
     // The client's floor: the helper never lowers it from the SDK's default.
     let exit = pick_live(exits, relays, query, KemSuite::DEFAULT_FLOOR).ok_or_else(|| {
-        HostError::new(
-            ErrorCode::Discovery,
-            "no cross-checked exit matched the selector",
-        )
+        if pick_live(exits, relays, query, KemSuite::Dhkem).is_some() {
+            // Only the floor left them out: the refusal the dial would give.
+            map_sdk_error(&SdkError::Multihop(
+                warren_sdk::transport::MultihopError::PostQuantumUnavailable,
+            ))
+        } else {
+            HostError::new(
+                ErrorCode::Discovery,
+                "no cross-checked exit matched the selector",
+            )
+        }
     })?;
     let pin = if composed_by_entry {
         None
@@ -1223,6 +1230,27 @@ mod tests {
         let relays = [listed(3, true)];
         assert!(pick_live(&only, &relays, &nl(), KemSuite::Dhkem).is_none());
         assert!(pick_live(&only, &relays, &nl(), FLOOR).is_none());
+        let none = plan_connect(&only, &relays, &nl(), PinPolicy::Prefer, false)
+            .expect_err("no exit to seal to");
+        assert_eq!(none.code, ErrorCode::Discovery, "no exit offers any seal");
+    }
+
+    #[test]
+    fn a_connect_whose_every_exit_is_below_the_floor_is_refused_as_the_dial_refuses_it() {
+        let mut classical = exit(1, "NL", "Amsterdam", 1);
+        classical.exit_mlkem768_pubkey = None;
+        let refused = plan_connect(
+            &[classical],
+            &[listed(1, true)],
+            &nl(),
+            PinPolicy::Prefer,
+            false,
+        )
+        .expect_err("the only exit is below the floor");
+        let dial = map_sdk_error(&SdkError::Multihop(
+            warren_sdk::transport::MultihopError::PostQuantumUnavailable,
+        ));
+        assert_eq!((refused.code, refused.message), (dial.code, dial.message));
     }
 
     /// The floor a production connect applies.
