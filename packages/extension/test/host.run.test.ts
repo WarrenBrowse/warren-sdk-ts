@@ -19,7 +19,12 @@ import {
   fileGenerationStore,
 } from '@warrenbrowse/sdk-node';
 import { describe, expect, it } from 'vitest';
-import { hostRelayList, hostTunnelFactory, resolveServerPins } from '../src/host/run.js';
+import {
+  hostRelayList,
+  hostTunnelFactory,
+  relayListFloorPath,
+  resolveServerPins,
+} from '../src/host/run.js';
 import { HostSession } from '../src/host/session.js';
 import { EXTENSION_PROTOCOL_VERSION, type HostMessage } from '../src/protocol.js';
 
@@ -262,11 +267,24 @@ describe('the Node host relay list', () => {
     const config = { serverPubkeyPin: legacyPin, stateDir: stateDir() };
     const { client } = api({ '/v1/exits': { status: 200, body: legacy } });
     await hostRelayList(config, 'beta', client, beforeExpiry);
-    const kept = fileGenerationStore(join(config.stateDir, 'relay-list-floor.json'));
+    const kept = fileGenerationStore(relayListFloorPath(config, 'beta'));
     expect(kept.loadFloor()).toBe(1);
     kept.storeFloor(2);
     await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
       code: 'rolled_back',
     });
+  });
+
+  it('keeps one floor per API, so a list of the beta API never holds the prod list back', async () => {
+    // Each API counts its own generations: the beta one may run far ahead.
+    const config = { serverPubkeyPin: legacyPin, stateDir: stateDir() };
+    const { client } = api({ '/v1/exits': { status: 200, body: legacy } });
+    fileGenerationStore(relayListFloorPath(config, 'beta')).storeFloor(5);
+    const list = await hostRelayList(config, 'prod', client, beforeExpiry);
+    expect(list.generation).toBe(1);
+    expect(relayListFloorPath(config, 'prod')).not.toBe(relayListFloorPath(config, 'beta'));
+    expect(relayListFloorPath({ ...config, apiBase: 'https://api.example.com' }, 'beta')).toBe(
+      relayListFloorPath({ ...config, apiBase: 'https://api.example.com' }, 'prod'),
+    );
   });
 });

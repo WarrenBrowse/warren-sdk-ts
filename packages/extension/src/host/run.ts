@@ -1,4 +1,5 @@
 import type { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -86,6 +87,20 @@ function stateRoot(config: NativeHostConfig): string {
 }
 
 /**
+ * Where the anti-rollback floor of the relay list the host reads for
+ * `channel` is kept: one file per API base, since each API counts its own
+ * generations (a beta API restarted after the prod one runs far ahead of it),
+ * and one host serves the extensions of every channel.
+ */
+export function relayListFloorPath(
+  config: NativeHostConfig,
+  channel: ProductChannel | undefined,
+): string {
+  const api = createHash('sha256').update(hostApiBase(config, channel)).digest('hex').slice(0, 16);
+  return join(stateRoot(config), 'relay-list-floors', `${api}.json`);
+}
+
+/**
  * The relay list an extension of `channel` is shown. A configured pin names a
  * deployment whose anchor this build does not ship: its frozen list is read
  * under that pin. Otherwise the list is read from `/v3/exits` under the
@@ -102,7 +117,7 @@ export function hostRelayList(
   now: () => number = () => Math.floor(Date.now() / 1000),
 ): Promise<VerifiedRelayList> {
   const serverPins = resolveServerPins(config, channel);
-  const generationStore = fileGenerationStore(join(stateRoot(config), 'relay-list-floor.json'));
+  const generationStore = fileGenerationStore(relayListFloorPath(config, channel));
   if (config.serverPubkeyPin) {
     return client
       .exits()

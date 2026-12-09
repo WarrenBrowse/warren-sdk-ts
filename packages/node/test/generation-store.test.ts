@@ -1,10 +1,35 @@
 import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fileGenerationStore } from '../src/index.js';
 
+/** A write another process lands right after this one's next rename, if any. */
+const race = vi.hoisted(() => ({ after: undefined as (() => void) | undefined }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    renameSync: (from: string, to: string) => {
+      fs.renameSync(from, to);
+      const after = race.after;
+      race.after = undefined;
+      after?.();
+    },
+  };
+});
+
 describe('fileGenerationStore', () => {
+  it('writes again when another process lands a lower floor over its own', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'warren-floor-'));
+    const path = join(dir, 'floor.json');
+    fileGenerationStore(path).storeFloor(5);
+    // The other process read 5 too, and renames its 7 right after this 10.
+    race.after = () => writeFileSync(path, JSON.stringify({ floor: 7 }));
+    fileGenerationStore(path).storeFloor(10);
+    expect(fileGenerationStore(path).loadFloor()).toBe(10);
+  });
+
   it('keeps the highest generation across a restart, 0600 in a 0700 directory', () => {
     const dir = mkdtempSync(join(tmpdir(), 'warren-floor-'));
     const path = join(dir, 'warren', 'relay-list-floor.json');
