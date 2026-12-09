@@ -1,6 +1,6 @@
 # Builds the native proxy datapath addon (packages/node/native/warren-napi)
-# for every platform the team runs Claude Code on, so `wclaude` installs
-# without a local Rust toolchain.
+# for linux-x64, darwin-arm64 and win32-x64, so a Node consumer of the SDK
+# installs it without a local Rust toolchain.
 #
 # Runners: linux-x64 stays on the self-hosted libra pool, whose Debian 11 image
 # gives this glibc-linked addon its glibc 2.31 floor (a GitHub-hosted Ubuntu
@@ -185,8 +185,6 @@ jobs:
           python3 -I "$GITHUB_WORKSPACE/sdk-ts/scripts/ci/check-macho-loadable.py" warren-napi.darwin-arm64.node
           node -e "require('./warren-napi.darwin-arm64.node')"
       # Node-based publish: Actions artifacts are unusable (org storage quota).
-      # (The wclaude launcher moved to its own repo WarrenBrowse/wclaude with
-      # its own build workflow.)
       - name: Publish to the rolling release
         if: inputs.publish
         shell: bash

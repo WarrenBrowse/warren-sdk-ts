@@ -1,7 +1,7 @@
 /**
  * File-backed {@link TokenPersistence} for the Node SDK: persists a
  * {@link TokenManager}'s pre-minted anonymous tokens under `~/.config/warren` so
- * they survive a process restart, matching where wclaude keeps its config.
+ * they survive a process restart.
  *
  * The file holds ONLY redeemable-but-unlinkable bearer tokens (base64url
  * serialized `SessionToken`s) plus the published epoch length. It NEVER contains
@@ -18,8 +18,7 @@ import type { TokenPersistence } from '@warrenbrowse/sdk-core';
 
 /**
  * Default token-store path: `$WARREN_TOKEN_STORE` when set, else
- * `~/.config/warren/tokens.json` (the same `~/.config/warren` directory wclaude
- * uses for `wclaude.json`).
+ * `~/.config/warren/tokens.json`.
  */
 export function defaultTokenStorePath(
   env: Record<string, string | undefined> = process.env,
