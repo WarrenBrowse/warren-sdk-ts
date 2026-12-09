@@ -7,6 +7,7 @@ import {
   type HttpResponse,
   type HttpTransport,
   InMemoryAnchorStore,
+  MAX_ENVELOPE_LEN,
   SESSION_TOKEN_DIRECTORY_PATH,
   SignedDocumentReader,
   WarrenApiClient,
@@ -173,6 +174,39 @@ describe('SignedDocumentReader: the anchor succession', () => {
     expect(docs.anchorGeneration('server')).toBe(1);
     expect(asked.filter((p) => p === '/v3/anchors/server/succession').length).toBe(2);
     expect(store.loadStatements('warren/test-anchor')).toEqual([st('st1')]);
+  });
+
+  it('verifies two reads refused at once under the generation both started from', async () => {
+    const { client } = api({
+      '/v3/exits': ok(envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [c1])),
+      '/v3/anchors/server/succession': (n) => ({
+        status: 200,
+        body: n === 1 ? chain() : chain('st1'),
+      }),
+    });
+    const docs = atGenerationZero(client, new InMemoryAnchorStore());
+    const [first, second] = await Promise.all([docs.relayList(), docs.relayList()]);
+    expect([first.generation, second.generation]).toEqual([42, 42]);
+  });
+
+  it('follows no chain that names another subject', async () => {
+    const { client } = api({
+      '/v3/anchors/server/succession': ok(
+        JSON.stringify({ subject: 'warren/beta/server', statements_hex: [st('st1')] }),
+      ),
+    });
+    const docs = atGenerationZero(client, new InMemoryAnchorStore());
+    await docs.start();
+    expect(docs.anchorGeneration('server')).toBe(0);
+  });
+
+  it('reads no chain longer than an envelope may be', async () => {
+    const { client } = api({
+      '/v3/anchors/server/succession': ok(`${chain('st1')}${' '.repeat(MAX_ENVELOPE_LEN)}`),
+    });
+    const docs = atGenerationZero(client, new InMemoryAnchorStore());
+    await docs.start();
+    expect(docs.anchorGeneration('server')).toBe(0);
   });
 
   it('restores the persisted anchor at start', async () => {

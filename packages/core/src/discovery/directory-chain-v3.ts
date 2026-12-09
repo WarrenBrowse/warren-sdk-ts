@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { SIG_SUITE_FROZEN_FORMATS, sigSuiteById } from '../crypto/sig-registry.js';
-import { WarrenSigSetError, decodePublicKey } from '../crypto/signature.js';
+import { decodePublicKey } from '../crypto/signature.js';
 import {
   type SignatureSet,
   type TrustAnchorKey,
@@ -157,14 +157,13 @@ export function verifyOperationalCert(
         });
       }
     } catch (cause) {
-      if (cause instanceof WarrenDocumentError || cause instanceof WarrenSigSetError) {
-        throw new WarrenDocumentError(
-          'malformed_operational_key',
-          'operational key set holds a malformed key',
-          { cause },
-        );
-      }
-      throw cause;
+      // Whichever decoder refuses it (the registry's, or the frozen point
+      // check's), the engine names it one way.
+      throw new WarrenDocumentError(
+        'malformed_operational_key',
+        'operational key set holds a malformed key',
+        { cause },
+      );
     }
   }
   return frozen === undefined ? { keys: decoded } : { keys: decoded, frozen };

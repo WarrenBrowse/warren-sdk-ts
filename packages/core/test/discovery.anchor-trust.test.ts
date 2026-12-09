@@ -123,6 +123,18 @@ describe('AnchorFollower', () => {
     });
   });
 
+  it('keeps the anchor it reached when its store cannot be written', () => {
+    const failing = {
+      loadStatements: () => undefined,
+      storeStatements: () => {
+        throw new Error('EROFS: read-only file system, open /home/someone/anchors.json');
+      },
+    };
+    const follower = new AnchorFollower(start(), failing);
+    expect(follower.follow([st1, st2])).toEqual({ advanced: true, generation: 2 });
+    expect(follower.generation).toBe(2);
+  });
+
   it('restores the persisted anchor, and a store cannot take it past what is signed', () => {
     const store = new InMemoryAnchorStore();
     new AnchorFollower(start(), store).follow([st1, st2]);

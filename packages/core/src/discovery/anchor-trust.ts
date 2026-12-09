@@ -168,10 +168,18 @@ export class AnchorFollower {
   /**
    * Replays `statementsHex` (a published chain, oldest first) from the
    * generation held, and persists the statements once the anchor advanced.
+   * A store that cannot be written keeps the anchor advanced in memory: the
+   * next start follows the published chain again.
    */
   follow(statementsHex: readonly string[]): FollowOutcome {
     const outcome = this.apply(statementsHex);
-    if (outcome.advanced) this.store.storeStatements(this.subject, this.applied);
+    if (outcome.advanced) {
+      try {
+        this.store.storeStatements(this.subject, this.applied);
+      } catch {
+        // Nothing of the store's error (a path, a user name) goes further.
+      }
+    }
     return outcome;
   }
 

@@ -6,6 +6,7 @@ import {
   type NodeDescriptorV3,
   TrustAnchor,
   type TypedKey,
+  WarrenDirectoryError,
   WarrenDocumentError,
   attestationPayload,
   exitPayload,
@@ -137,6 +138,20 @@ describe('multi-hop directory chain /v3 (multihop_directory_v3.json)', () => {
       }
       expect(verdict, c.name).toBe(c.verdict);
     }
+  });
+
+  it('names a frozen operational key its point check refuses as malformed, as the engine', () => {
+    const refusing = () => {
+      throw new WarrenDirectoryError('invalid_hex', 'pubkey is not a valid point');
+    };
+    expect(() =>
+      verifyOperationalCert(
+        root(corpus.root_anchor),
+        keys(corpus.operational_keys),
+        signatureSetFromJson(corpus.operational_cert),
+        refusing,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'malformed_operational_key' }));
   });
 
   it('carries the certified key of the frozen formats beside the composite keys', () => {

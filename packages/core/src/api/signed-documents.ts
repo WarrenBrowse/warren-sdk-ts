@@ -16,7 +16,11 @@ import {
   verifyMultihopDirectoryV3,
   verifyRelayListV3,
 } from '../discovery/documents-v3.js';
-import { type EnvelopeTrust, WarrenEnvelopeError } from '../discovery/envelope.js';
+import {
+  type EnvelopeTrust,
+  MAX_ENVELOPE_LEN,
+  WarrenEnvelopeError,
+} from '../discovery/envelope.js';
 import { WarrenDocumentError } from '../discovery/errors.js';
 import { type VerifiedDirectory, verifyMultihopDirectory } from '../discovery/multihop.js';
 import type { VerifiedRelayList } from '../discovery/relay.js';
@@ -63,11 +67,22 @@ function refusedUnderHeldAnchor(error: unknown): boolean {
   );
 }
 
-function chainOf(raw: string): readonly string[] {
+/**
+ * The statements of a published chain of `subject`, none for a body that
+ * does not parse, names another subject, or is longer than an envelope may
+ * be: each statement costs signature verifications, so a chain is held to
+ * the bound of the documents it signs.
+ */
+function chainOf(raw: string, subject: string): readonly string[] {
+  if (raw.length > MAX_ENVELOPE_LEN) return [];
   try {
-    const parsed: unknown = JSON.parse(raw);
-    const statements = (parsed as { statements_hex?: unknown } | null)?.statements_hex;
-    if (Array.isArray(statements) && statements.every((s) => typeof s === 'string')) {
+    const parsed = JSON.parse(raw) as { subject?: unknown; statements_hex?: unknown } | null;
+    const statements = parsed?.statements_hex;
+    if (
+      parsed?.subject === subject &&
+      Array.isArray(statements) &&
+      statements.every((s) => typeof s === 'string')
+    ) {
       return statements;
     }
   } catch {
@@ -78,8 +93,8 @@ function chainOf(raw: string): readonly string[] {
 
 /**
  * Reads the server-signed documents from their `/v3` routes, verified under
- * the channel's anchors, and follows each anchor's succession (plan Lot 5b,
- * rules R5 and R13).
+ * the channel's anchors, and follows each anchor's succession (plan rules R5
+ * and R13).
  *
  * - A `/v3` route that answers `404` (an API that signs no set) sends the
  *   read to the legacy route and its verifier. Any other failure on `/v3`,
@@ -227,32 +242,40 @@ export class SignedDocumentReader {
       if (follower === null) throw new Error('unreachable: checked above');
       return follower.trust();
     };
+    // The generations the document is verified under: a read running beside
+    // this one may advance them before this one follows the chain.
+    const held = this.generations(anchors);
     try {
       return verify(raw, trust);
     } catch (error) {
       if (!refusedUnderHeldAnchor(error)) throw error;
-      let advanced: boolean;
       try {
-        advanced = await this.follow(anchors);
+        await this.follow(anchors);
       } catch {
         throw error;
       }
-      if (!advanced) throw error;
+      if (this.generations(anchors) === held) throw error;
       return verify(raw, trust);
     }
   }
 
-  /** Follows the chains of `anchors`; whether any anchor reached a newer generation. */
-  private async follow(anchors: readonly AnchorName[]): Promise<boolean> {
-    let advanced = false;
+  /** The generations held for `anchors`, as one comparable key. */
+  private generations(anchors: readonly AnchorName[]): string {
+    return anchors.map((anchor) => this.followers[anchor]?.generation ?? -1).join('/');
+  }
+
+  /**
+   * Follows the chains of `anchors`. A chain that names another subject
+   * moves nothing: the contract's reader refuses it.
+   */
+  private async follow(anchors: readonly AnchorName[]): Promise<void> {
     for (const anchor of anchors) {
       const follower = this.followers[anchor];
       if (follower === null) continue;
       const raw = await this.client.document(anchorSuccessionPath(anchor));
       if (raw === null) continue;
-      if (follower.follow(chainOf(raw)).advanced) advanced = true;
+      follower.follow(chainOf(raw, follower.subject));
     }
-    return advanced;
   }
 }
 
