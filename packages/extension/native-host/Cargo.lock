@@ -3337,7 +3337,7 @@ dependencies = [
  "parking_lot",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3389,6 +3389,8 @@ dependencies = [
  "warrenguard-config",
  "warrenguard-multihop",
  "warrenguard-natpmp-server",
+ "warrenguard-suite",
+ "warrenguard-tls",
  "warrenguard-token",
 ]
 
@@ -3510,7 +3512,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-natpmp-server"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=9898e52e893b4e6211334d84db060864e8a98e53#9898e52e893b4e6211334d84db060864e8a98e53"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=a36d88bca7ef5edb8644859bb6a933960f68586f#a36d88bca7ef5edb8644859bb6a933960f68586f"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3579,7 +3581,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-systool"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=9898e52e893b4e6211334d84db060864e8a98e53#9898e52e893b4e6211334d84db060864e8a98e53"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=a36d88bca7ef5edb8644859bb6a933960f68586f#a36d88bca7ef5edb8644859bb6a933960f68586f"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
@@ -3617,7 +3619,9 @@ dependencies = [
  "ring",
  "rustls",
  "thiserror",
+ "tokio",
  "warren-quinn",
+ "warrenguard-suite",
  "warrenguard-wire",
  "webpki-root-certs",
  "x25519-dalek",
@@ -3665,6 +3669,7 @@ dependencies = [
  "warrenguard-multihop",
  "warrenguard-pump",
  "warrenguard-socket-bypass",
+ "warrenguard-suite",
  "warrenguard-tcp-fallback",
  "warrenguard-tls",
  "warrenguard-transport-core",
