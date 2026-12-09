@@ -1395,12 +1395,15 @@ fn query_matches(query: &ExitQuery, exit: &VerifiedExit) -> bool {
 /// withdrawn (drained, parked, marked stale beside a mostly fresh fleet, or
 /// dropped from the list), then the shared exit pick (highest weight, smallest
 /// id). A withdrawn exit is taken only when nothing that matches is better: a
-/// pinned connect then waits for it through the list.
+/// pinned connect then waits for it through the list. An exit this build
+/// cannot seal to at or above `floor` is never taken
+/// ([`warren_sdk::transport::exit_offers_seal_at`]): the dial would refuse it.
 fn pick_exit(
     exits: Vec<VerifiedExit>,
     relays: &[warren_sdk::discovery::Relay],
     query: &ExitQuery,
     has_resolver: bool,
+    floor: warren_sdk::KemSuite,
 ) -> Option<VerifiedExit> {
     let judge = warren_sdk::discovery::ListJudge::new(
         exits.iter().map(|e| e.exit_ed25519_pubkey),
@@ -1422,7 +1425,14 @@ fn pick_exit(
     // no DNS forwarder, and the pinned proxy never dials one.
     let mut matching: Vec<VerifiedExit> = exits
         .into_iter()
-        .filter(|e| query_matches(query, e) && (has_resolver || !e.dns_disabled))
+        .filter(|e| {
+            query_matches(query, e)
+                && (has_resolver || !e.dns_disabled)
+                && warren_sdk::transport::exit_offers_seal_at(
+                    floor,
+                    e.exit_mlkem768_pubkey.as_deref(),
+                )
+        })
         .collect();
     matching.sort_by_key(|e| (rank(e), std::cmp::Reverse(e.weight), e.exit_id));
     matching.into_iter().next()
@@ -1507,7 +1517,9 @@ fn plan_connect_with(
     if !has_resolver && matching.peek().is_some() && matching.all(|e| e.dns_disabled) {
         return Err(map_sdk_error(SdkError::ExitDnsDisabled));
     }
-    let exit = pick_exit(exits.to_vec(), relays, matched, has_resolver)
+    // The client's floor: the addon never lowers it from the SDK's default.
+    let floor = warren_sdk::KemSuite::DEFAULT_FLOOR;
+    let exit = pick_exit(exits.to_vec(), relays, matched, has_resolver, floor)
         .ok_or_else(|| err("discovery", "no cross-checked exit matched the selector"))?;
     let pin = (supervised && !composed_by_entry).then(|| dial_pin(query, &exit, policy));
     Ok(ConnectPlan { exit, pin })
@@ -1833,7 +1845,7 @@ mod tests {
         let relays = vec![listed(1, true).with_stale(true), listed(2, true)];
 
         assert_eq!(
-            pick_exit(exits, &relays, &nl_query(), false).map(|e| e.exit_id),
+            pick_exit(exits, &relays, &nl_query(), false, FLOOR).map(|e| e.exit_id),
             Some([2; 16])
         );
     }
@@ -1844,7 +1856,7 @@ mod tests {
         let relays = vec![listed(1, false), listed(2, true)];
 
         assert_eq!(
-            pick_exit(exits, &relays, &nl_query(), false).map(|e| e.exit_id),
+            pick_exit(exits, &relays, &nl_query(), false, FLOOR).map(|e| e.exit_id),
             Some([2; 16])
         );
     }
@@ -1929,7 +1941,7 @@ mod tests {
         )
         .expect("an exit");
         assert_eq!(plan.exit.exit_id, [2; 16]);
-        let with_resolver = pick_exit(exits.clone(), &relays, &ExitQuery::default(), true);
+        let with_resolver = pick_exit(exits.clone(), &relays, &ExitQuery::default(), true, FLOOR);
         assert_eq!(with_resolver.map(|e| e.exit_id), Some([1; 16]));
         assert!(
             plan_connect(
@@ -1944,6 +1956,56 @@ mod tests {
             "every NL exit runs no DNS forwarder"
         );
     }
+
+    #[test]
+    fn a_connect_never_lands_on_an_exit_below_the_seal_floor() {
+        // The heavier exit publishes no post-quantum seal key: the dial
+        // would refuse it under the default floor, so the pick leaves it out.
+        let mut classical = exit(1, "NL", "Amsterdam");
+        classical.weight = 500;
+        classical.exit_mlkem768_pubkey = None;
+        let exits = vec![classical, exit(2, "NL", "Amsterdam")];
+        let relays = vec![listed(1, true), listed(2, true)];
+
+        let picked = |floor| pick_exit(exits.clone(), &relays, &nl_query(), false, floor);
+        assert_eq!(picked(FLOOR).map(|e| e.exit_id), Some([2; 16]));
+        // Under a classical floor the heavier exit wins: the floor alone
+        // left it out.
+        assert_eq!(
+            picked(warren_sdk::KemSuite::Dhkem).map(|e| e.exit_id),
+            Some([1; 16])
+        );
+        let plan = plan_connect(
+            &exits,
+            &relays,
+            Some(&nl_query()),
+            warren_sdk::PinPolicy::Prefer,
+            true,
+            false,
+        )
+        .expect("an exit");
+        assert_eq!(
+            plan.exit.exit_id, [2; 16],
+            "a connect applies the default floor"
+        );
+
+        // A seal key that does not decode offers nothing, at any floor.
+        let mut malformed = exit(3, "NL", "Amsterdam");
+        malformed.exit_mlkem768_pubkey = Some(vec![0; 7]);
+        let only = [listed(3, true)];
+        let malformed_pick =
+            |floor| pick_exit(vec![malformed.clone()], &only, &nl_query(), false, floor);
+        assert!(malformed_pick(warren_sdk::KemSuite::Dhkem).is_none());
+        assert!(malformed_pick(FLOOR).is_none());
+    }
+
+    /// The floor a production connect applies.
+    const FLOOR: warren_sdk::KemSuite = warren_sdk::KemSuite::DEFAULT_FLOOR;
+
+    /// The length of the ML-KEM-768 seal key half the engine reads
+    /// (warrenguard `MLKEM768_ENCAPS_KEY_LEN`): a fixture exit offers the
+    /// post-quantum seal, as the fleet's do.
+    const PQ_SEAL_KEY_LEN: usize = 1184;
 
     fn exit(tag: u8, country: &str, city: &str) -> VerifiedExit {
         exit_asn(tag, country, city, 0)
@@ -1964,7 +2026,7 @@ mod tests {
             cover_domain: None,
             tcp_fallback: false,
             edge_cert_sha256: None,
-            exit_mlkem768_pubkey: None,
+            exit_mlkem768_pubkey: Some(vec![tag; PQ_SEAL_KEY_LEN]),
         }
     }
 

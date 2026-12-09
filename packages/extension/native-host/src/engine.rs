@@ -16,7 +16,7 @@ use warren_sdk::net::ProxyConfig;
 use warren_sdk::product::{self, Channel};
 use warren_sdk::{
     Circuit, ConnectionState, ExitPin, ExitPlace, FileGenerationStore, FileServerKeyStore,
-    FirstSessionError, PinPolicy, PinState, ProxyListeners, SdkError, SessionAdmission,
+    FirstSessionError, KemSuite, PinPolicy, PinState, ProxyListeners, SdkError, SessionAdmission,
     SupervisedProxyHandle, WarrenClient, WarrenClientBuilder,
 };
 use zeroize::Zeroizing;
@@ -219,12 +219,15 @@ fn map_state(state: ConnectionState) -> Option<HostState> {
 /// taken only when nothing that matches is better: a pinned connect then
 /// waits for it through the list. An exit that runs no DNS forwarder is never
 /// taken: the helper has no resolver of its own, so the pinned proxy would
-/// never dial it.
+/// never dial it. Nor is an exit this build cannot seal to at or above
+/// `floor` ([`warren_sdk::transport::exit_offers_seal_at`]): the dial would
+/// refuse it.
 #[must_use]
 pub fn pick_live(
     exits: &[VerifiedExit],
     relays: &[Relay],
     query: &ExitQuery,
+    floor: KemSuite,
 ) -> Option<VerifiedExit> {
     let judge = ListJudge::new(
         exits.iter().map(|e| e.exit_ed25519_pubkey),
@@ -244,7 +247,14 @@ pub fn pick_live(
     };
     let mut matching: Vec<&VerifiedExit> = exits
         .iter()
-        .filter(|e| exit_matches(e, query) && !e.dns_disabled)
+        .filter(|e| {
+            exit_matches(e, query)
+                && !e.dns_disabled
+                && warren_sdk::transport::exit_offers_seal_at(
+                    floor,
+                    e.exit_mlkem768_pubkey.as_deref(),
+                )
+        })
         .collect();
     matching.sort_by_key(|e| (rank(e), std::cmp::Reverse(e.weight), e.exit_id));
     matching.first().map(|e| (*e).clone())
@@ -283,7 +293,8 @@ pub fn plan_connect(
         // The extension resolves through the tunnel: these exits cannot.
         return Err(map_sdk_error(&SdkError::ExitDnsDisabled));
     }
-    let exit = pick_live(exits, relays, query).ok_or_else(|| {
+    // The client's floor: the helper never lowers it from the SDK's default.
+    let exit = pick_live(exits, relays, query, KemSuite::DEFAULT_FLOOR).ok_or_else(|| {
         HostError::new(
             ErrorCode::Discovery,
             "no cross-checked exit matched the selector",
@@ -986,7 +997,7 @@ mod tests {
             cover_domain: None,
             tcp_fallback: false,
             edge_cert_sha256: None,
-            exit_mlkem768_pubkey: None,
+            exit_mlkem768_pubkey: Some(vec![tag; PQ_SEAL_KEY_LEN]),
         }
     }
 
@@ -1060,7 +1071,7 @@ mod tests {
         };
 
         assert_eq!(
-            pick_live(&exits, &relays, &nl).map(|e| e.exit_id),
+            pick_live(&exits, &relays, &nl, FLOOR).map(|e| e.exit_id),
             Some([2; 16])
         );
     }
@@ -1077,7 +1088,7 @@ mod tests {
         };
 
         assert_eq!(
-            pick_live(&exits, &relays, &nl).map(|e| e.exit_id),
+            pick_live(&exits, &relays, &nl, FLOOR).map(|e| e.exit_id),
             Some([2; 16])
         );
     }
@@ -1174,10 +1185,53 @@ mod tests {
         };
 
         assert_eq!(
-            pick_live(&exits, &[listed(1, false)], &nl).map(|e| e.exit_id),
+            pick_live(&exits, &[listed(1, false)], &nl, FLOOR).map(|e| e.exit_id),
             Some([1; 16])
         );
     }
+
+    #[test]
+    fn a_connect_never_lands_on_an_exit_below_the_seal_floor() {
+        // The heavier exit publishes no post-quantum seal key: the dial
+        // would refuse it under the default floor, so the pick leaves it out.
+        let mut classical = exit(1, "NL", "Amsterdam", 1);
+        classical.weight = 500;
+        classical.exit_mlkem768_pubkey = None;
+        let exits = vec![classical, exit(2, "NL", "Amsterdam", 2)];
+        let relays = vec![listed(1, true), listed(2, true)];
+
+        assert_eq!(
+            pick_live(&exits, &relays, &nl(), FLOOR).map(|e| e.exit_id),
+            Some([2; 16])
+        );
+        // Under a classical floor the heavier exit wins: the floor alone
+        // left it out.
+        assert_eq!(
+            pick_live(&exits, &relays, &nl(), KemSuite::Dhkem).map(|e| e.exit_id),
+            Some([1; 16])
+        );
+        let plan = plan_connect(&exits, &relays, &nl(), PinPolicy::Prefer, false).expect("an exit");
+        assert_eq!(
+            plan.exit.exit_id, [2; 16],
+            "a connect applies the default floor"
+        );
+
+        // A seal key that does not decode offers nothing, at any floor.
+        let mut malformed = exit(3, "NL", "Amsterdam", 3);
+        malformed.exit_mlkem768_pubkey = Some(vec![0; 7]);
+        let only = [malformed];
+        let relays = [listed(3, true)];
+        assert!(pick_live(&only, &relays, &nl(), KemSuite::Dhkem).is_none());
+        assert!(pick_live(&only, &relays, &nl(), FLOOR).is_none());
+    }
+
+    /// The floor a production connect applies.
+    const FLOOR: KemSuite = KemSuite::DEFAULT_FLOOR;
+
+    /// The length of the ML-KEM-768 seal key half the engine reads
+    /// (warrenguard `MLKEM768_ENCAPS_KEY_LEN`): a fixture exit offers the
+    /// post-quantum seal, as the fleet's do.
+    const PQ_SEAL_KEY_LEN: usize = 1184;
 
     #[test]
     fn a_query_pins_its_exact_exit_else_its_country_else_nothing() {
@@ -2165,6 +2219,81 @@ mod product_pin_tests {
                     contract_rows(env, anchor),
                     "{env:?} {name}"
                 );
+            }
+        }
+    }
+
+    /// The TypeScript core's `export const <name>` declaration, up to the
+    /// line that closes it.
+    fn ts_table(name: &str) -> &'static str {
+        let source = include_str!("../../../core/src/product.ts");
+        let table = &source[source
+            .find(&format!("export const {name}"))
+            .unwrap_or_else(|| panic!("{name} is declared in product.ts"))..];
+        &table[..table.find("\n});").expect("the table closes")]
+    }
+
+    /// The body of the `{ ... }` entry `key` opens in the table `name`.
+    fn ts_entry(name: &str, key: &str) -> &'static str {
+        let table = ts_table(name);
+        let entry = &table[table
+            .find(&format!("{key}: Object.freeze({{"))
+            .unwrap_or_else(|| panic!("{name} has a {key} entry"))..];
+        &entry[..entry.find('}').expect("the entry closes")]
+    }
+
+    /// The value of `field` in a TypeScript object entry, quotes stripped.
+    fn ts_field(entry: &str, field: &str) -> String {
+        let at = entry
+            .find(&format!("{field}: "))
+            .unwrap_or_else(|| panic!("the entry names {field}"));
+        entry[at + field.len() + 2..]
+            .split([',', '}', '\n'])
+            .next()
+            .expect("a value")
+            .trim()
+            .trim_matches('\'')
+            .to_owned()
+    }
+
+    #[test]
+    fn the_typescript_core_ships_the_contracts_anchor_generation_and_subject() {
+        // A `/v3` reader starts from the generation the build ships and
+        // replays the succession statements that name the anchor's subject:
+        // a generation or a subject that drifts from the contract's would
+        // refuse every statement the API serves. Prod ships no table yet:
+        // its first provisioned generation is the contract's first, 1.
+        let source = include_str!("../../../core/src/product.ts");
+        assert!(
+            source.contains("`warren/${channel}/${ANCHOR_ROUTE_NAMES[anchor]}`"),
+            "the TypeScript subject is warren/<channel>/<anchor name>"
+        );
+        let routes = ts_table("ANCHOR_ROUTE_NAMES");
+        for (channel, env) in [
+            ("prod", product::Environment::Prod),
+            ("beta", product::Environment::Beta),
+        ] {
+            assert_eq!(env.name(), channel);
+            let generations = ts_entry("ANCHOR_GENERATION_BY_CHANNEL", channel);
+            for (name, anchor) in [
+                ("server", product::Anchor::ServerKey),
+                ("multihopRoot", product::Anchor::MultihopRoot),
+            ] {
+                assert_eq!(ts_field(routes, name), anchor.name(), "{name}");
+                let shipped: u64 = ts_field(generations, name)
+                    .parse()
+                    .expect("a generation is a number");
+                match env.anchor_table(anchor) {
+                    Ok(table) => {
+                        assert_eq!(shipped, table.generation(), "{env:?} {name}");
+                        assert_eq!(
+                            format!("warren/{channel}/{}", ts_field(routes, name)),
+                            table.subject(),
+                            "{env:?} {name}"
+                        );
+                    }
+                    Err(_) => assert_eq!(shipped, 1, "{env:?} {name}"),
+                }
             }
         }
     }
