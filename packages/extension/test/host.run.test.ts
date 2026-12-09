@@ -21,7 +21,7 @@ import {
   fileV3MarkStore,
   v3MarkFileName,
 } from '@warrenbrowse/sdk-node';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   hostRelayList,
   hostTunnelFactory,
@@ -291,32 +291,47 @@ describe('the Node host relay list', () => {
     expect(asked).not.toContain('/v1/exits');
   });
 
-  it('refuses its state directory, naming the marks file, when the /v3 marks do not parse', async () => {
-    // Read as no mark, the file would let a 404 on a marked route reach /v1.
-    const config = { stateDir: stateDir() };
-    const marks = hostV3MarkPath(config, 'beta');
-    mkdirSync(dirname(marks), { recursive: true });
-    writeFileSync(marks, '{"routes":["/v3/exits"]}');
-    const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
-    const name = v3MarkFileName(API_BASE_URL_BY_CHANNEL.beta);
-    await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
-      code: 'config',
-      message: `the helper state directory is refused: its /v3 marks file (${name}) does not parse`,
-    });
-    expect(asked).toEqual([]);
-    expect(readFileSync(marks, 'utf8')).toBe('{"routes":["/v3/exits"]}');
-  });
+  it.each([
+    ['does not parse', '{"routes":["/v3/exits"]}'],
+    ['is empty', ''],
+  ])(
+    'starts when its /v3 marks file %s, healed to every route marked: a 404 on /v3 never reaches /v1',
+    async (_, content) => {
+      // Read as no mark, the file would let a 404 on a marked route reach /v1.
+      const config = { stateDir: stateDir() };
+      const marks = hostV3MarkPath(config, 'beta');
+      mkdirSync(dirname(marks), { recursive: true });
+      writeFileSync(marks, content);
+      const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
+      const emitted = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+      try {
+        await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
+          name: 'WarrenApiError',
+          status: 404,
+        });
+        expect(emitted).toHaveBeenCalledTimes(1);
+      } finally {
+        emitted.mockRestore();
+      }
+      expect(asked).toContain('/v3/exits');
+      expect(asked).not.toContain('/v1/exits');
+      expect(JSON.parse(readFileSync(marks, 'utf8'))).toEqual({ all_routes_marked: true });
+    },
+  );
 
-  it('refuses its state directory when the /v3 marks file cannot be read', async () => {
-    const config = { stateDir: stateDir() };
-    mkdirSync(hostV3MarkPath(config, 'beta'), { recursive: true });
-    const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
-    await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
-      code: 'config',
-      message: 'the helper state directory is not usable',
-    });
-    expect(asked).toEqual([]);
-  });
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses its state directory when it takes no new /v3 marks file',
+    async () => {
+      const config = { stateDir: stateDir() };
+      mkdirSync(dirname(hostV3MarkPath(config, 'beta')), { mode: 0o500 });
+      const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
+      await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
+        code: 'config',
+        message: 'the helper state directory is not usable',
+      });
+      expect(asked).toEqual([]);
+    },
+  );
 
   it('keeps the /v3 marks of each API apart, beside the anchors', () => {
     const config = { stateDir: stateDir() };

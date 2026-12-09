@@ -21,7 +21,6 @@ import {
 import {
   ProxyTunnel,
   type ProxyTunnelOptions,
-  WarrenV3MarkStoreError,
   fileAnchorStore,
   fileDeviceIdentityPersistence,
   fileGenerationStore,
@@ -127,8 +126,9 @@ export function hostV3MarkPath(
  * {@link hostV3MarkPath}).
  * Either way an expired list is refused, and so is one below the
  * anti-rollback floor kept beside the anchors, which an accepted list raises.
- * A marks file that cannot be used refuses the state directory with a
- * `config` error before anything is read, and is left as it is.
+ * A marks file that cannot be read heals to every `/v3` route marked, so a
+ * `404` on any of them is refused; a state directory that takes no new marks
+ * file is refused with a `config` error before anything is read.
  * @throws {UnprovisionedAnchorError} for a channel with no key to pin.
  */
 export function hostRelayList(
@@ -162,17 +162,14 @@ export function hostRelayList(
 }
 
 /**
- * The `config` refusal of a state directory whose `/v3` marks file cannot be
- * used, as the Rust helper words it: a marks file that does not parse is
- * named, by its base name, for its owner to repair or remove; one that
- * cannot be read makes the directory unusable.
+ * The `config` refusal of a state directory that takes no new `/v3` marks
+ * file, as the Rust helper words it. A marks file that cannot be read heals
+ * to every route marked instead, and the host starts.
  */
 function refusedState(error: unknown): Error {
-  const message =
-    error instanceof WarrenV3MarkStoreError && error.reason === 'parse'
-      ? `the helper state directory is refused: its /v3 marks file (${error.file}) does not parse`
-      : 'the helper state directory is not usable';
-  return Object.assign(new Error(message, { cause: error }), { code: 'config' });
+  return Object.assign(new Error('the helper state directory is not usable', { cause: error }), {
+    code: 'config',
+  });
 }
 
 /**

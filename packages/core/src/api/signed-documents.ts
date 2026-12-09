@@ -6,6 +6,8 @@ import {
   InMemoryV3MarkStore,
   type V3MarkStore,
   anchorSuccessionPath,
+  markedByAll,
+  parseV3Marks,
 } from '../discovery/anchor-trust.js';
 import {
   BROWSER_PROXY_DIRECTORY_PATH,
@@ -135,6 +137,8 @@ function chainOf(raw: string, subject: string): readonly string[] {
  *   policy is marked for good, in the reader's {@link V3MarkStore}: a later
  *   `404` there is a refusal, never a fallback. Only a party able to break
  *   the transport can turn the answer of a server that signs into a `404`.
+ *   A store that marks every route, or that cannot be read, refuses a `404`
+ *   on every `/v3` document route, never on a succession route.
  * - A channel whose table holds no current anchor key reads the legacy route
  *   only, as the contract's `DirectoryTrustV3::shipped` leaves it.
  * - The first read follows each anchor's published chain
@@ -156,6 +160,8 @@ export class SignedDocumentReader {
   private readonly markStore: V3MarkStore;
   /** The `/v3` routes that served a verified document: a `404` there is refused. */
   private readonly marked: Set<string>;
+  /** The store marks every `/v3` document route ({@link markedByAll}). */
+  private readonly allMarked: boolean;
   private started: Promise<void> | undefined;
 
   constructor(options: SignedDocumentReaderOptions) {
@@ -163,7 +169,9 @@ export class SignedDocumentReader {
     this.client = options.client;
     this.channel = options.channel;
     this.markStore = options.v3MarkStore ?? new InMemoryV3MarkStore();
-    this.marked = new Set(storedRoutes(this.markStore));
+    const stored = storedMarks(this.markStore);
+    this.allMarked = stored === 'all';
+    this.marked = new Set(stored === 'all' ? [] : stored);
     this.floors = {
       relayList: options.generationStores?.relayList ?? new InMemoryGenerationStore(),
       multihopDirectory:
@@ -328,7 +336,7 @@ export class SignedDocumentReader {
     await this.start();
     const raw = await this.client.document(path);
     if (raw === null) {
-      if (this.marked.has(path)) {
+      if (this.marked.has(path) || (markedByAll(path) && this.marksAll())) {
         throw new WarrenApiError(
           'server',
           `${path} answered 404 after it served a verified document`,
@@ -343,9 +351,23 @@ export class SignedDocumentReader {
     return document;
   }
 
+  /**
+   * Whether every `/v3` document route is marked: by the store as it was
+   * read, or by a heal it went through since, there or in another holder.
+   */
+  private marksAll(): boolean {
+    if (this.allMarked) return true;
+    try {
+      return this.markStore.allRoutesMarked?.() === true;
+    } catch {
+      return true;
+    }
+  }
+
   /** Marks `path` for good, in memory first: a store that cannot be written keeps it for this reader. */
   private mark(path: string): void {
-    if (this.marked.has(path)) return;
+    // A store that marks every route keeps that form.
+    if (this.allMarked || this.marked.has(path)) return;
     this.marked.add(path);
     try {
       this.markStore.storeRoutes([...this.marked].sort());
@@ -406,16 +428,20 @@ export class SignedDocumentReader {
 }
 
 /**
- * The routes `store` holds, none when it cannot be read, as a floor that
- * cannot be read counts as none. Paths this build does not read are kept,
- * for a build that does.
+ * The routes `store` holds, or `'all'` when it marks every route. A store
+ * that cannot be read, or holds anything but a list of route paths, counts
+ * as every route marked, so no mark it held is lost. Paths this build does
+ * not read are kept, for a build that does.
  */
-function storedRoutes(store: V3MarkStore): readonly string[] {
+function storedMarks(store: V3MarkStore): readonly string[] | 'all' {
   try {
     const routes = store.loadRoutes();
-    return Array.isArray(routes) ? routes.filter((r): r is string => typeof r === 'string') : [];
+    if (store.allRoutesMarked?.() === true) return 'all';
+    if (routes === undefined) return [];
+    const parsed = parseV3Marks(routes);
+    return typeof parsed === 'object' ? parsed.routes : 'all';
   } catch {
-    return [];
+    return 'all';
   }
 }
 

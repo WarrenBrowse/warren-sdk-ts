@@ -12,6 +12,8 @@ export { defaultTokenStorePath, fileTokenPersistence } from './token-store.js';
 export { defaultAnchorStorePath, fileAnchorStore } from './anchor-store.js';
 export { fileGenerationStore } from './generation-store.js';
 export {
+  type FileV3MarkStoreOptions,
+  V3_MARKS_HEALED_WARNING,
   WarrenV3MarkStoreError,
   defaultV3MarkStorePath,
   fileV3MarkStore,

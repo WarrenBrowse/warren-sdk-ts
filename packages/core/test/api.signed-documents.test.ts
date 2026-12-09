@@ -14,12 +14,15 @@ import {
   SESSION_TOKEN_DIRECTORY_PATH,
   SignedDocumentReader,
   type SignedDocumentReaderOptions,
+  V3_ALL_ROUTES_MARKED,
   WarrenApiClient,
   WarrenApiError,
   WarrenDirectoryError,
   WarrenDiscoveryError,
   WarrenDocumentError,
   WarrenEnvelopeError,
+  markedByAll,
+  parseV3Marks,
 } from '../src/index.js';
 import { type VectorAnchor, anchorOf as vectorAnchorOf } from './fixtures/sig-vectors.js';
 import { directoryMinter } from './fixtures/v3-directory.js';
@@ -656,7 +659,7 @@ describe('SignedDocumentReader: a /v3 route that served a verified document neve
     expect(asked).not.toContain('/v1/tokens/keys');
   });
 
-  it('reads a store it cannot read as no mark, and keeps a mark it cannot write for its own life', async () => {
+  it('reads a store it cannot read as every route marked, so no mark it held is lost', async () => {
     const broken = {
       loadRoutes(): readonly string[] {
         throw new Error('EACCES: permission denied, open /home/someone/marks.json');
@@ -666,32 +669,137 @@ describe('SignedDocumentReader: a /v3 route that served a verified document neve
       },
     };
     const { client, asked } = api({
-      '/v3/exits': exitsInTurn(404, v3ListBody(), 404),
+      '/v3/exits': exitsInTurn(404, v3ListBody()),
       '/v1/exits': ok(legacyList),
     });
     const docs = reader(client, undefined, { v3MarkStore: broken });
-    expect((await docs.relayList()).generation).toBe(1);
-    expect((await docs.relayList()).generation).toBe(42);
     await expect(docs.relayList()).rejects.toMatchObject({ status: 404 });
-    expect(asked.filter((p) => p === '/v1/exits').length).toBe(1);
+    expect((await docs.relayList()).generation).toBe(42);
+    expect(asked).not.toContain('/v1/exits');
   });
 
-  it('reads only the paths of a stored list', async () => {
+  it.each([
+    ['a list holding a number', [7, '/v3/exits']],
+    ['an object', { routes: ['/v3/exits'] }],
+    ['a string', '/v3/exits'],
+  ])('reads a store holding %s as every route marked', async (_, held) => {
     const stored: (readonly string[])[] = [];
     const marks = {
-      loadRoutes: () => [7, '/v3/exits'] as never,
+      loadRoutes: () => held as never,
       storeRoutes: (routes: readonly string[]) => {
         stored.push(routes);
       },
     };
-    const { client } = api({
-      '/v1/exits': ok(legacyList),
-      '/v3/tokens/keys': ok(issuerBody(SESSION_TOKEN_DIRECTORY_PATH)),
+    const { client, asked } = api({
+      '/v1/tokens/keys': ok('{"keys":[]}'),
+      '/v3/exits': ok(v3ListBody()),
     });
     const docs = reader(client, undefined, { v3MarkStore: marks });
-    await expect(docs.relayList()).rejects.toMatchObject({ status: 404 });
-    await docs.tokenDirectory();
-    expect(stored).toEqual([['/v3/exits', '/v3/tokens/keys']]);
+    await expect(docs.tokenDirectory()).rejects.toMatchObject({ status: 404 });
+    await docs.relayList();
+    expect(asked).not.toContain('/v1/tokens/keys');
+    expect(stored).toEqual([]);
+  });
+
+  it.each([
+    ['/v3/exits', '/v1/exits', (d: SignedDocumentReader) => d.relayList()],
+    [
+      '/v3/tokens/keys',
+      SESSION_TOKEN_DIRECTORY_PATH,
+      (d: SignedDocumentReader) => d.tokenDirectory(),
+    ],
+    [
+      '/v3/browser-proxy/keys',
+      BROWSER_PROXY_DIRECTORY_PATH,
+      (d: SignedDocumentReader) => d.browserProxyDirectory(),
+    ],
+  ])(
+    'refuses a 404 on %s from a store that marks every route, and reads no legacy route',
+    async (_route, legacyPath, read) => {
+      const marks = new InMemoryV3MarkStore();
+      marks.markAllRoutes();
+      const { client, asked } = api({ [legacyPath]: ok(legacyList) });
+      await expect(read(reader(client, undefined, { v3MarkStore: marks }))).rejects.toMatchObject({
+        name: 'WarrenApiError',
+        status: 404,
+      });
+      expect(asked).not.toContain(legacyPath);
+    },
+  );
+
+  it('reads a served /v3 document past a succession route that answers 404 under a store that marks every route, and changes nothing in it', async () => {
+    const marks = new InMemoryV3MarkStore();
+    marks.markAllRoutes();
+    const { client, asked } = api({ '/v3/exits': ok(v3ListBody()) });
+    const docs = reader(client, undefined, { v3MarkStore: marks });
+    expect((await docs.relayList()).generation).toBe(42);
+    expect(asked).toContain('/v3/anchors/server/succession');
+    expect(marks.loadRoutes()).toBeUndefined();
+    expect(marks.allRoutesMarked()).toBe(true);
+  });
+
+  it('refuses a 404 on an unmarked route once its store marks every route, after the reader was built', async () => {
+    const marks = new InMemoryV3MarkStore();
+    const { client, asked } = api({
+      '/v3/exits': exitsInTurn(v3ListBody(), 404),
+      '/v1/tokens/keys': ok('{"keys":[]}'),
+    });
+    const docs = reader(client, undefined, { v3MarkStore: marks });
+    await docs.relayList();
+    // Another holder of the store healed it since.
+    marks.markAllRoutes();
+    await expect(docs.tokenDirectory()).rejects.toMatchObject({ status: 404 });
+    expect(asked).not.toContain('/v1/tokens/keys');
+  });
+
+  it('takes every /v3 document route for marked under the all mark, never a succession route', () => {
+    for (const route of [
+      '/v3/exits',
+      '/v3/multihop/directory',
+      '/v3/tokens/keys',
+      '/v3/browser-proxy/keys',
+    ]) {
+      expect(markedByAll(route)).toBe(true);
+    }
+    for (const route of [
+      '/v3/anchors/server/succession',
+      '/v3/anchors/multihop_root/succession',
+      '/v1/exits',
+      '/v3',
+    ]) {
+      expect(markedByAll(route)).toBe(false);
+    }
+  });
+
+  it('accepts a list of route paths or the all mark as stored marks, and nothing else', () => {
+    expect(parseV3Marks(['/v3/exits', '/v9/later'])).toEqual({
+      routes: ['/v3/exits', '/v9/later'],
+    });
+    expect(parseV3Marks([])).toEqual({ routes: [] });
+    expect(parseV3Marks({ all_routes_marked: true })).toBe('all');
+    expect(V3_ALL_ROUTES_MARKED).toEqual({ all_routes_marked: true });
+    for (const damaged of [
+      { all_routes_marked: false },
+      { all_routes_marked: 'true' },
+      { all_routes_marked: true, routes: [] },
+      {},
+      [7, '/v3/exits'],
+      '/v3/exits',
+      null,
+      undefined,
+      7,
+    ]) {
+      expect(parseV3Marks(damaged)).toBe('damaged');
+    }
+  });
+
+  it('keeps the all mark of an in-memory store through a later mark', () => {
+    const marks = new InMemoryV3MarkStore();
+    marks.storeRoutes(['/v3/exits']);
+    marks.markAllRoutes();
+    marks.storeRoutes(['/v3/exits', '/v3/tokens/keys']);
+    expect(marks.allRoutesMarked()).toBe(true);
+    expect(marks.loadRoutes()).toEqual(['/v3/exits']);
   });
 
   it('marks no succession route it followed', async () => {

@@ -117,24 +117,86 @@ export class InMemoryAnchorStore implements AnchorStore {
  * a refusal instead of a fallback to the legacy route, since only a party
  * able to break the transport can turn that answer into a `404`. One store
  * per API: each API publishes its own routes.
+ *
+ * A store that cannot be read heals to every route marked
+ * ({@link allRoutesMarked}): no mark it held can be lost, and a client that
+ * reads `/v3` only once its channel's API serves it is never stranded.
  */
 export interface V3MarkStore {
   /** The routes stored, if any. */
   loadRoutes(): readonly string[] | undefined;
-  /** Records `routes`, the sorted list of every route marked so far. */
+  /**
+   * Records `routes`, the sorted list of every route marked so far. A store
+   * that marks every route keeps that form: a mark changes nothing in it.
+   */
   storeRoutes(routes: readonly string[]): void;
+  /**
+   * Whether the store marks every `/v3` document route ({@link markedByAll}),
+   * read after {@link loadRoutes}. A store without it marks only its routes.
+   */
+  allRoutesMarked?(): boolean;
+}
+
+/**
+ * The persisted form of every route marked, in place of the list of route
+ * paths a healthy store holds, the same in every Warren client. An object,
+ * so every list-only reader of the builds before it (warren-sdk-rs db07d63,
+ * sdk-ts 669a3f8, the extension at 33ec201) refuses it, which is closed:
+ * none reads it as one harmless unknown route.
+ */
+export const V3_ALL_ROUTES_MARKED: Readonly<{ all_routes_marked: true }> = Object.freeze({
+  all_routes_marked: true,
+});
+
+/**
+ * The stored marks `value` holds: a list of route paths, the
+ * {@link V3_ALL_ROUTES_MARKED} object (`'all'`), or anything else
+ * (`'damaged'`), which a store heals to every route marked.
+ */
+export function parseV3Marks(value: unknown): { routes: string[] } | 'all' | 'damaged' {
+  if (Array.isArray(value)) {
+    return value.every((route) => typeof route === 'string') ? { routes: [...value] } : 'damaged';
+  }
+  if (typeof value === 'object' && value !== null) {
+    const keys = Object.keys(value);
+    return keys.length === 1 &&
+      keys[0] === 'all_routes_marked' &&
+      (value as { all_routes_marked: unknown }).all_routes_marked === true
+      ? 'all'
+      : 'damaged';
+  }
+  return 'damaged';
+}
+
+/**
+ * Whether the all mark covers `path`: every `/v3` document route, never a
+ * succession route under `/v3/anchors/`, which is never marked.
+ */
+export function markedByAll(path: string): boolean {
+  return path.startsWith('/v3/') && !path.startsWith('/v3/anchors/');
 }
 
 /** Process-memory {@link V3MarkStore}: a mark holds only within one run. */
 export class InMemoryV3MarkStore implements V3MarkStore {
   private routes: readonly string[] | undefined;
+  private all = false;
 
   loadRoutes(): readonly string[] | undefined {
     return this.routes;
   }
 
   storeRoutes(routes: readonly string[]): void {
+    if (this.all) return;
     this.routes = [...routes];
+  }
+
+  allRoutesMarked(): boolean {
+    return this.all;
+  }
+
+  /** Marks every `/v3` document route, as a store that cannot be read heals. */
+  markAllRoutes(): void {
+    this.all = true;
   }
 }
 
