@@ -7,6 +7,7 @@ import {
   API_BASE_URL_BY_CHANNEL,
   type ProductChannel,
   SignedDocumentReader,
+  type V3MarkStore,
   type VerifiedRelayList,
   WarrenApiClient,
   acceptSignedRelayList,
@@ -20,6 +21,7 @@ import {
 import {
   ProxyTunnel,
   type ProxyTunnelOptions,
+  WarrenV3MarkStoreError,
   fileAnchorStore,
   fileDeviceIdentityPersistence,
   fileGenerationStore,
@@ -125,6 +127,8 @@ export function hostV3MarkPath(
  * {@link hostV3MarkPath}).
  * Either way an expired list is refused, and so is one below the
  * anti-rollback floor kept beside the anchors, which an accepted list raises.
+ * A marks file that cannot be used refuses the state directory with a
+ * `config` error before anything is read, and is left as it is.
  * @throws {UnprovisionedAnchorError} for a channel with no key to pin.
  */
 export function hostRelayList(
@@ -140,15 +144,35 @@ export function hostRelayList(
       .exits()
       .then((raw) => acceptSignedRelayList(raw, { pins: serverPins, generationStore, now: now() }));
   }
+  let v3MarkStore: V3MarkStore;
+  try {
+    v3MarkStore = fileV3MarkStore(hostV3MarkPath(config, channel));
+  } catch (error) {
+    return Promise.reject(refusedState(error));
+  }
   return new SignedDocumentReader({
     client,
     channel: channel ?? productChannel,
     anchorStore: fileAnchorStore(join(stateRoot(config), 'anchors.json')),
-    v3MarkStore: fileV3MarkStore(hostV3MarkPath(config, channel)),
+    v3MarkStore,
     generationStores: { relayList: generationStore },
     now,
     serverPins,
   }).relayList();
+}
+
+/**
+ * The `config` refusal of a state directory whose `/v3` marks file cannot be
+ * used, as the Rust helper words it: a marks file that does not parse is
+ * named, by its base name, for its owner to repair or remove; one that
+ * cannot be read makes the directory unusable.
+ */
+function refusedState(error: unknown): Error {
+  const message =
+    error instanceof WarrenV3MarkStoreError && error.reason === 'parse'
+      ? `the helper state directory is refused: its /v3 marks file (${error.file}) does not parse`
+      : 'the helper state directory is not usable';
+  return Object.assign(new Error(message, { cause: error }), { code: 'config' });
 }
 
 /**

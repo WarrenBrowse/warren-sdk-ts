@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   API_BASE_URL_BY_CHANNEL,
   type HttpTransport,
@@ -289,6 +289,33 @@ describe('the Node host relay list', () => {
       status: 404,
     });
     expect(asked).not.toContain('/v1/exits');
+  });
+
+  it('refuses its state directory, naming the marks file, when the /v3 marks do not parse', async () => {
+    // Read as no mark, the file would let a 404 on a marked route reach /v1.
+    const config = { stateDir: stateDir() };
+    const marks = hostV3MarkPath(config, 'beta');
+    mkdirSync(dirname(marks), { recursive: true });
+    writeFileSync(marks, '{"routes":["/v3/exits"]}');
+    const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
+    const name = v3MarkFileName(API_BASE_URL_BY_CHANNEL.beta);
+    await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
+      code: 'config',
+      message: `the helper state directory is refused: its /v3 marks file (${name}) does not parse`,
+    });
+    expect(asked).toEqual([]);
+    expect(readFileSync(marks, 'utf8')).toBe('{"routes":["/v3/exits"]}');
+  });
+
+  it('refuses its state directory when the /v3 marks file cannot be read', async () => {
+    const config = { stateDir: stateDir() };
+    mkdirSync(hostV3MarkPath(config, 'beta'), { recursive: true });
+    const { client, asked } = api({ '/v1/exits': { status: 200, body: legacy } });
+    await expect(hostRelayList(config, 'beta', client, beforeExpiry)).rejects.toMatchObject({
+      code: 'config',
+      message: 'the helper state directory is not usable',
+    });
+    expect(asked).toEqual([]);
   });
 
   it('keeps the /v3 marks of each API apart, beside the anchors', () => {
