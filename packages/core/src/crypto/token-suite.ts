@@ -25,8 +25,13 @@ export interface TokenSuite {
 /** `token_type || nonce || challenge_digest || token_key_id` (RFC 9578 section 2.2). */
 const TOKEN_INPUT_LEN = 2 + 32 + 32 + 32;
 
-/** `0x0002`: RSABSSA-SHA384-PSS-Deterministic (RFC 9474) with a 2048-bit modulus. */
-export const TOKEN_SUITE_BLIND_RSA_2048: TokenSuite = Object.freeze({
+/**
+ * The suite every Warren issuer mints under, named by role (the engine's
+ * `TokenSuite::ISSUED`): the token layout of `edge/token.ts` is this suite's.
+ * It is `0x0002`, RSABSSA-SHA384-PSS-Deterministic (RFC 9474) with a 2048-bit
+ * modulus.
+ */
+export const TOKEN_SUITE_ISSUED: TokenSuite = Object.freeze({
   id: 0x0002,
   textId: 'rsabssa_sha384_pss_deterministic_2048',
   families: Object.freeze(['integer_factorization']),
@@ -36,7 +41,7 @@ export const TOKEN_SUITE_BLIND_RSA_2048: TokenSuite = Object.freeze({
 });
 
 /** Every implemented suite, in id order. */
-export const TOKEN_SUITES: readonly TokenSuite[] = Object.freeze([TOKEN_SUITE_BLIND_RSA_2048]);
+export const TOKEN_SUITES: readonly TokenSuite[] = Object.freeze([TOKEN_SUITE_ISSUED]);
 
 /**
  * The suite a token type names, `undefined` for a type outside the registry

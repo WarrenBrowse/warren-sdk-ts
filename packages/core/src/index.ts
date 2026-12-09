@@ -15,7 +15,7 @@ export * from './product.js';
 export { randomNonceHex } from './crypto/random.js';
 export {
   type TokenSuite,
-  TOKEN_SUITE_BLIND_RSA_2048,
+  TOKEN_SUITE_ISSUED,
   TOKEN_SUITES,
   tokenSuiteForType,
 } from './crypto/token-suite.js';

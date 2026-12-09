@@ -15,22 +15,22 @@
 
 import { sha256 } from '@noble/hashes/sha2';
 import { sha384 } from '@noble/hashes/sha512';
-import { TOKEN_SUITE_BLIND_RSA_2048 } from '../crypto/token-suite.js';
+import { TOKEN_SUITE_ISSUED } from '../crypto/token-suite.js';
 import { WarrenEdgeError } from './errors.js';
 import type { TokenRandom } from './token-blinding.js';
 
 /** Privacy Pass blind-RSA token type (RFC 9578 section 8.2.1), a registry id. */
-export const TOKEN_TYPE_BLIND_RSA = TOKEN_SUITE_BLIND_RSA_2048.id;
+export const TOKEN_TYPE_BLIND_RSA = TOKEN_SUITE_ISSUED.id;
 const NONCE_LEN = 32;
 const CHALLENGE_DIGEST_LEN = 32;
 const TOKEN_KEY_ID_LEN = 32;
 /** RSASSA-PSS signature / modulus length in bytes, read from the registry. */
-export const AUTHENTICATOR_LEN = TOKEN_SUITE_BLIND_RSA_2048.authenticatorLen;
+export const AUTHENTICATOR_LEN = TOKEN_SUITE_ISSUED.authenticatorLen;
 /** Full serialized token length (RFC 9577 section 2.2). */
 export const TOKEN_LEN =
   2 + NONCE_LEN + CHALLENGE_DIGEST_LEN + TOKEN_KEY_ID_LEN + AUTHENTICATOR_LEN;
 
-const MOD_BITS = TOKEN_SUITE_BLIND_RSA_2048.modulusBits;
+const MOD_BITS = TOKEN_SUITE_ISSUED.modulusBits;
 const HASH_LEN = 48; // SHA-384
 
 // ---- bigint / octet-string helpers ----------------------------------------
