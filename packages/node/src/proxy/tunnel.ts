@@ -309,7 +309,10 @@ export type WarrenProxyErrorCode =
   | 'exit_unreachable'
   | 'location_unavailable'
   /** The account or the exit asks for a newer build: only an update ends it. */
-  | 'update_required';
+  | 'update_required'
+  /** The account moved to another recovery phrase (decision D17): it is closed
+   * for good, and only signing in with the new phrase continues. */
+  | 'account_closed';
 
 const NATIVE_CODES: readonly WarrenProxyErrorCode[] = [
   'identity',
@@ -329,6 +332,7 @@ const NATIVE_CODES: readonly WarrenProxyErrorCode[] = [
   'exit_unreachable',
   'location_unavailable',
   'update_required',
+  'account_closed',
 ];
 
 /** Thrown when the native datapath addon is missing or a datapath call fails. */

@@ -56,7 +56,9 @@
  * else took the session. `update_required` (an exit's floor, or an account
  * that signs in under authentication `/v2` only, asks for a newer host) is
  * one more such refusal, which the extension renders with the wording key
- * `account_update_required`. A disconnect, or the port closing, while a connect
+ * `account_update_required`, and `account_closed` (the account moved to another
+ * recovery phrase, decision D17) one more, rendered with the wording key
+ * `account_closed`. A disconnect, or the port closing, while a connect
  * waits ends it at once, the connect answering `tunnel`. Every one is an error
  * answer of the usual shape, so the version stays 3; host 0.1.9 and older
  * answered on the bound listeners, before any session.

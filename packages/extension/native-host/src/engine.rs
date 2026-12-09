@@ -79,6 +79,12 @@ pub fn map_client_error(e: &ClientError) -> HostError {
             ErrorCode::UpdateRequired,
             "this account needs a newer version of the extension",
         ),
+        // The account moved to another recovery phrase: closed for good, no
+        // retry heals it.
+        ClientError::AccountClosed => HostError::new(
+            ErrorCode::AccountClosed,
+            "this account moved to another recovery phrase",
+        ),
         _ => HostError::new(ErrorCode::Transport, "the API request failed"),
     }
 }
@@ -96,7 +102,8 @@ pub fn map_sdk_error(e: &SdkError) -> HostError {
             inner @ (ClientError::DeviceRevoked { .. }
             | ClientError::DeviceLimitReached
             | ClientError::NotSubscribed
-            | ClientError::UpdateRequired),
+            | ClientError::UpdateRequired
+            | ClientError::AccountClosed),
         ) => map_client_error(inner),
         SdkError::Api(inner) => HostError::new(ErrorCode::Api, map_client_error(inner).message),
         SdkError::Discovery(_)
@@ -1457,6 +1464,24 @@ mod tests {
             )
             .code,
             ErrorCode::UpdateRequired
+        );
+    }
+
+    /// An account that moved to another recovery phrase (decision D17) is
+    /// closed for good: the registration on connect and every account call
+    /// cross as `account_closed`, the code the extension shows its move
+    /// notice on, never as a transport failure a retry could heal.
+    #[test]
+    fn an_account_that_moved_crosses_as_account_closed() {
+        assert_eq!(
+            map_client_error(&ClientError::AccountClosed).code.as_str(),
+            "account_closed"
+        );
+        assert_eq!(
+            map_sdk_error(&SdkError::Api(ClientError::AccountClosed))
+                .code
+                .as_str(),
+            "account_closed"
         );
     }
 

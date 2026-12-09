@@ -71,6 +71,10 @@ pub enum ErrorCode {
     /// build was refused: the user has to update it (wording key
     /// `account_update_required`).
     UpdateRequired,
+    /// The account moved to another recovery phrase (decision D17): it is
+    /// closed for good, and only signing in with the new phrase continues
+    /// (wording key `account_closed`).
+    AccountClosed,
 }
 
 impl ErrorCode {
@@ -101,6 +105,7 @@ impl ErrorCode {
             Self::ExitUnreachable => "exit_unreachable",
             Self::LocationUnavailable => "location_unavailable",
             Self::UpdateRequired => "update_required",
+            Self::AccountClosed => "account_closed",
         }
     }
 }

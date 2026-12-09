@@ -533,6 +533,24 @@ describe('ProxyTunnel device registration', () => {
     expect(tunnel.deviceLimitReached()).toBe(false);
   });
 
+  it('types a connect refused because the account moved to another recovery phrase', async () => {
+    const native = new ScriptedNative(null);
+    native.connect = async () => {
+      throw new Error('account_closed: this account moved to another recovery phrase');
+    };
+    const tunnel = ProxyTunnel.create({
+      mnemonic: 'x',
+      apiBase: 'x',
+      serverPubkeyPin: 'x',
+      channel: 'beta',
+      nativeFactory: () => native,
+    });
+
+    const err = await tunnel.connect().catch((e: unknown) => e);
+
+    expect((err as WarrenProxyError).code).toBe('account_closed');
+  });
+
   it('types a connect the engine refuses for a revoked device or the device cap', async () => {
     for (const code of ['device_revoked', 'device_limit'] as const) {
       const native = new ScriptedNative(null);

@@ -67,6 +67,12 @@ fn map_client_error(e: ClientError) -> napi::Error {
             "update_required",
             "this account needs a newer version of the SDK",
         ),
+        // The account moved to another recovery phrase: closed for good, no
+        // retry heals it.
+        ClientError::AccountClosed => err(
+            "account_closed",
+            "this account moved to another recovery phrase",
+        ),
         other => err("api", other),
     }
 }
@@ -1753,6 +1759,14 @@ mod tests {
             "{}",
             exit.reason
         );
+    }
+
+    /// An account that moved to another recovery phrase (decision D17) is
+    /// closed for good, so it crosses as its own kind, never as `api`.
+    #[test]
+    fn an_account_that_moved_crosses_as_account_closed() {
+        let api = map_client_error(ClientError::AccountClosed);
+        assert!(api.reason.starts_with("account_closed: "), "{}", api.reason);
     }
 
     #[test]
