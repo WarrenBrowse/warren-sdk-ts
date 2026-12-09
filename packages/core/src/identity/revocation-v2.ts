@@ -1,8 +1,14 @@
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils';
 import type { DeviceId } from '../api/dto.js';
+import {
+  type JsonSetEntry,
+  type SetEntry,
+  coversLoginRow,
+  entriesFromJson,
+} from '../crypto/sigsuite.js';
 import { deviceIdBytes } from '../device/index.js';
 import type { KeySet } from './account-keys.js';
-import { type JsonSetEntry, type SetEntry, coversLoginRow, entriesFromJson } from './sigsuite.js';
+import { ACCOUNT_ID_LEN } from './ss58.js';
 
 const DOMAIN_V2 = utf8ToBytes('warren/device-revocation/v2');
 
@@ -28,7 +34,7 @@ export function revocationMessageV2(
   deviceId: DeviceId,
   revokedAtUnixSecs: number,
 ): Uint8Array {
-  if (accountId.length !== 32) throw new RangeError('an account id is 32 bytes');
+  if (accountId.length !== ACCOUNT_ID_LEN) throw new RangeError('an account id is 32 bytes');
   const at = new Uint8Array(8);
   new DataView(at.buffer).setBigUint64(0, BigInt(revokedAtUnixSecs));
   return concatBytes(DOMAIN_V2, accountId, deviceIdBytes(deviceId), at);

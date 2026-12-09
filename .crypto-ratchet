@@ -7,3 +7,4 @@
 # that existed when it was written, with its cause and its fix; it may only
 # shrink, and the workspace check stays red while one exists.
 ratchet warren-sdk-ts algorithm-names 57 fixed-lengths 16
+owner   warren-sdk-ts/packages/core/src/crypto/sigsuite.ts  signature suite registry, the TypeScript mirror of the engine's (R1)

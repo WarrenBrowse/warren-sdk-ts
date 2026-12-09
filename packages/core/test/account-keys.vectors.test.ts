@@ -8,6 +8,8 @@ import {
   ALG_ED25519_LEGACY,
   ALG_MLDSA65_ED25519,
   ALG_SLH_DSA_SHA2_192S,
+} from '../src/crypto/sigsuite.js';
+import {
   AccountKeys,
   type AnchorKey,
   type SetEntry,

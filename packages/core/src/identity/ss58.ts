@@ -10,6 +10,9 @@ import { base58 } from '@scure/base';
  */
 export const WARREN_SS58_PREFIX = 13295;
 
+/** Length of the account id an address encodes (contract `ss58::ACCOUNT_ID_LEN`). */
+export const ACCOUNT_ID_LEN = 32;
+
 /** Domain-separation prefix for the SS58 checksum (the ASCII string `SS58PRE`). */
 const SS58PRE = utf8ToBytes('SS58PRE');
 

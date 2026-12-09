@@ -5,8 +5,8 @@ import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import { describe, expect, it } from 'vitest';
+import { ALG_ED25519_LEGACY } from '../src/crypto/sigsuite.js';
 import {
-  ALG_ED25519_LEGACY,
   AUDIENCE_API,
   AccountKeys,
   AccountSession,

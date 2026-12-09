@@ -1,12 +1,12 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils';
-import { type WarrenKeyPair, keyPairFromSeed } from './derivation.js';
 import {
-  ALG_ED25519_LEGACY,
-  ALG_MLDSA65_ED25519,
-  ALG_SLH_DSA_SHA2_192S,
   type AnchorKey,
   type CompositeKey,
+  HOLDER_SEED_LEN,
+  SUITE_ACCOUNT_HASH_ANCHOR,
+  SUITE_FROZEN_FORMATS,
+  SUITE_WALLET,
   type SetEntry,
   anchorPublicKeyFromMaterial,
   boundMessage,
@@ -17,7 +17,8 @@ import {
   encodeStatement,
   keyId,
   wipeCompositeKey,
-} from './sigsuite.js';
+} from '../crypto/sigsuite.js';
+import { type WarrenKeyPair, keyPairFromSeed } from './derivation.js';
 import { encodeAddress } from './ss58.js';
 
 /** The key class an account's keys derive under (`warren/identity/v1`). */
@@ -75,16 +76,11 @@ export class AccountKeys {
 
   private constructor(seed32: Uint8Array) {
     this.#pair = keyPairFromSeed(seed32);
-    this.#loginMaterial = deriveKeyMaterial(
-      seed32,
-      ACCOUNT_KEY_CLASS,
-      ALG_MLDSA65_ED25519,
-      'objects',
-    );
+    this.#loginMaterial = deriveKeyMaterial(seed32, ACCOUNT_KEY_CLASS, SUITE_WALLET, 'objects');
     this.#anchorMaterial = deriveKeyMaterial(
       seed32,
       ACCOUNT_KEY_CLASS,
-      ALG_SLH_DSA_SHA2_192S,
+      SUITE_ACCOUNT_HASH_ANCHOR,
       'succession_only',
     );
   }
@@ -97,7 +93,7 @@ export class AccountKeys {
 
   /** Derives the account keys of a 32-byte wallet seed, which the caller keeps and wipes. */
   static fromWalletSeed(seed32: Uint8Array): AccountKeys {
-    if (seed32.length !== 32) throw new RangeError('a wallet seed is 32 bytes');
+    if (seed32.length !== HOLDER_SEED_LEN) throw new RangeError('a wallet seed is 32 bytes');
     return new AccountKeys(seed32);
   }
 
@@ -144,9 +140,9 @@ export class AccountKeys {
       accountId: this.addressPublicKey(),
       generation: 1,
       keys: [
-        { alg: ALG_MLDSA65_ED25519, purpose: 'objects', publicKey: this.loginPublicKey() },
+        { alg: SUITE_WALLET, purpose: 'objects', publicKey: this.loginPublicKey() },
         {
-          alg: ALG_SLH_DSA_SHA2_192S,
+          alg: SUITE_ACCOUNT_HASH_ANCHOR,
           purpose: 'succession_only',
           publicKey: this.anchorPublicKey(),
         },
@@ -161,8 +157,8 @@ export class AccountKeys {
   signObject(body: Uint8Array, hedge?: Uint8Array): SetEntry {
     const key = this.#live().#loginKey();
     return {
-      alg: ALG_MLDSA65_ED25519,
-      keyId: keyId(ALG_MLDSA65_ED25519, key.publicKey),
+      alg: SUITE_WALLET,
+      keyId: keyId(SUITE_WALLET, key.publicKey),
       signature: compositeSign(key, boundMessage(body), hedge),
     };
   }
@@ -178,8 +174,8 @@ export class AccountKeys {
     const statement = encodeStatement(set.accountId, 1, set.keys);
     const bound = boundMessage(statement);
     const addressEntry: SetEntry = {
-      alg: ALG_ED25519_LEGACY,
-      keyId: keyId(ALG_ED25519_LEGACY, this.#pair.publicKey),
+      alg: SUITE_FROZEN_FORMATS,
+      keyId: keyId(SUITE_FROZEN_FORMATS, this.#pair.publicKey),
       signature: ed25519.sign(bound, this.#pair.secretKey),
     };
     const signed = encodeSigned(statement, [addressEntry, this.signObject(statement, loginHedge)]);

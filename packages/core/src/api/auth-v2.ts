@@ -1,9 +1,9 @@
 import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { type JsonSetEntry, entriesToJson } from '../crypto/sigsuite.js';
 import type { AccountKeys } from '../identity/account-keys.js';
 import { HEADER_NONCE, HEADER_TIMESTAMP } from '../identity/signing.js';
-import { type JsonSetEntry, entriesToJson } from '../identity/sigsuite.js';
 
 /**
  * Authentication `/v2` (warren-contract `auth_v2`, frozen by

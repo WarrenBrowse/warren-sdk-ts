@@ -1,4 +1,4 @@
-export { encodeAddress, decodeAddress, WARREN_SS58_PREFIX } from './ss58.js';
+export { encodeAddress, decodeAddress, ACCOUNT_ID_LEN, WARREN_SS58_PREFIX } from './ss58.js';
 export { keyPairFromSeed, wipeKeyPair, type WarrenKeyPair } from './derivation.js';
 export {
   AccountKeys,
@@ -14,10 +14,11 @@ export {
   type RevocationV2Verdict,
 } from './revocation-v2.js';
 export {
-  ALG_ED25519_LEGACY,
-  ALG_MLDSA65_ED25519,
-  ALG_SLH_DSA_SHA2_192S,
   HEDGE_LEN,
+  HOLDER_SEED_LEN,
+  SUITE_ACCOUNT_HASH_ANCHOR,
+  SUITE_FROZEN_FORMATS,
+  SUITE_WALLET,
   WarrenSigSuiteError,
   type AnchorKey,
   type JsonSetEntry,
@@ -36,7 +37,7 @@ export {
   entriesToJson,
   keyId,
   suiteTextId,
-} from './sigsuite.js';
+} from '../crypto/sigsuite.js';
 export {
   seedFromMnemonic,
   generateMnemonic,

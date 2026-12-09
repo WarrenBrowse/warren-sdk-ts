@@ -22,6 +22,19 @@ export const ALG_MLDSA65_ED25519 = 2;
 /** Suite id of SLH-DSA-SHA2-192s, the account anchor. */
 export const ALG_SLH_DSA_SHA2_192S = 5;
 
+/** The suite of keys derived from a wallet phrase: the account's login key
+ * (the engine's `SigAlg::WALLET`). Code outside this registry names it so. */
+export const SUITE_WALLET = ALG_MLDSA65_ED25519;
+/** The rule of the frozen formats that carry no suite id: the account's
+ * address key (the engine's `SigAlg::FROZEN_FORMATS`). */
+export const SUITE_FROZEN_FORMATS = ALG_ED25519_LEGACY;
+/** The hash-based key an account derives from its phrase, that signs the
+ * succession of its login key only (the engine's `SigAlg::ACCOUNT_HASH_ANCHOR`). */
+export const SUITE_ACCOUNT_HASH_ANCHOR = ALG_SLH_DSA_SHA2_192S;
+
+/** Length of the seed a wallet holds and every account key derives from. */
+export const HOLDER_SEED_LEN = 32;
+
 /** Text ids of the suites, as the JSON forms carry them. */
 const TEXT_IDS: Readonly<Record<number, string>> = {
   1: 'ed25519_legacy',
@@ -108,7 +121,7 @@ export function deriveKeyMaterial(
   alg: typeof ALG_MLDSA65_ED25519 | typeof ALG_SLH_DSA_SHA2_192S,
   purpose: KeyPurpose,
 ): Uint8Array {
-  if (seed32.length !== 32) throw new RangeError('a holder seed is 32 bytes');
+  if (seed32.length !== HOLDER_SEED_LEN) throw new RangeError('a holder seed is 32 bytes');
   const text = TEXT_IDS[alg];
   const salt = utf8ToBytes(`warren/${keyClass}/v1`);
   const info = utf8ToBytes(
