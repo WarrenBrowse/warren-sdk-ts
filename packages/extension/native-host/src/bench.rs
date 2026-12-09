@@ -25,6 +25,11 @@ pub struct Endpoint {
     pub server_pins: Vec<String>,
     /// The offline roots the directory's operational key must chain to.
     pub root_pins: Vec<String>,
+    /// The environment whose composite anchors the `/v3` documents are
+    /// verified under, followed along their succession chains: the
+    /// channel's, `None` in a bench build, whose stack signs under no
+    /// anchor of this build.
+    pub composite_environment: Option<warren_sdk::product::Environment>,
 }
 
 /// The endpoint for `channel`: the product's, with the channel's key sets
@@ -44,6 +49,7 @@ pub fn endpoint(channel: Channel) -> Result<Endpoint, UnprovisionedAnchor> {
             api_base: env!("WARREN_BENCH_API_BASE").to_owned(),
             server_pins: split(env!("WARREN_BENCH_SERVER_PINS")),
             root_pins: split(env!("WARREN_BENCH_ROOT_PINS")),
+            composite_environment: None,
         })
     }
     #[cfg(not(feature = "bench"))]
@@ -53,6 +59,7 @@ pub fn endpoint(channel: Channel) -> Result<Endpoint, UnprovisionedAnchor> {
             api_base: channel.api_url().to_owned(),
             server_pins: anchors.server_pubkeys_hex,
             root_pins: anchors.multihop_root_pubkeys_hex,
+            composite_environment: anchors.composite_environment,
         })
     }
 }

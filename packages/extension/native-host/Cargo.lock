@@ -3151,6 +3151,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror",
  "tokio",
+ "tracing",
  "warren-contract",
  "warren-discovery-core",
  "warren-identity",
@@ -3248,8 +3249,11 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "warren-contract",
+ "warren-discovery-core",
  "warren-sdk",
  "warren-test-support",
+ "warrenguard-suite",
  "zeroize",
 ]
 

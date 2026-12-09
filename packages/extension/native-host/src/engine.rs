@@ -85,6 +85,23 @@ pub fn map_client_error(e: &ClientError) -> HostError {
             ErrorCode::AccountClosed,
             "this account moved to another recovery phrase",
         ),
+        // A `/v3` route that served this helper a verified document answered
+        // 404: only a party able to break the transport does that, so the
+        // helper keeps what it holds and never reads the legacy route. A
+        // withdrawn or refused document crosses as `discovery`, the code of a
+        // list that does not verify.
+        ClientError::DocumentWithdrawn { .. } => HostError::new(
+            ErrorCode::Discovery,
+            "the API withdrew a signed document it served before",
+        ),
+        ClientError::DocumentRefused { .. } => HostError::new(
+            ErrorCode::Discovery,
+            "a signed document the API served did not verify",
+        ),
+        ClientError::ResponseTooLarge { .. } => HostError::new(
+            ErrorCode::Response,
+            "the API answered in an unexpected shape",
+        ),
         _ => HostError::new(ErrorCode::Transport, "the API request failed"),
     }
 }
@@ -103,7 +120,9 @@ pub fn map_sdk_error(e: &SdkError) -> HostError {
             | ClientError::DeviceLimitReached
             | ClientError::NotSubscribed
             | ClientError::UpdateRequired
-            | ClientError::AccountClosed),
+            | ClientError::AccountClosed
+            | ClientError::DocumentWithdrawn { .. }
+            | ClientError::DocumentRefused { .. }),
         ) => map_client_error(inner),
         SdkError::Api(inner) => HostError::new(ErrorCode::Api, map_client_error(inner).message),
         SdkError::Discovery(_)
@@ -474,33 +493,63 @@ impl EngineBackend {
             )
         })?;
         let dir = self.state_root.join(channel.name());
-        let unusable = |_| {
-            HostError::new(
-                ErrorCode::Config,
-                "the helper state directory is not usable",
-            )
-        };
-        std::fs::create_dir_all(&dir).map_err(unusable)?;
-        let relay = FileGenerationStore::new(dir.join("relay_generation")).map_err(unusable)?;
-        let multihop =
-            FileGenerationStore::new(dir.join("multihop_generation")).map_err(unusable)?;
-        let server_key = FileServerKeyStore::new(dir.join("server_key")).map_err(unusable)?;
-        let mut builder = client_builder(identity).api_base(endpoint.api_base);
-        for key in endpoint.server_pins {
-            builder = builder.server_pubkey_pin(key);
-        }
-        for root in endpoint.root_pins {
-            builder = builder.multihop_root_pubkey_pin(root);
-        }
-        Ok(builder
-            .generation_store(Arc::new(relay))
-            .multihop_generation_store(Arc::new(multihop))
-            .server_key_store(Arc::new(server_key))
+        std::fs::create_dir_all(&dir).map_err(unusable_state)?;
+        // The pins of the `/v2` routes, and the channel's composite anchors,
+        // which every signed document is read from `/v3` under, the legacy
+        // route only on a 404.
+        let builder = client_builder(identity)
+            .api_base(endpoint.api_base)
+            .trust_anchors(&product::TrustAnchors {
+                server_pubkeys_hex: endpoint.server_pins,
+                multihop_root_pubkeys_hex: endpoint.root_pins,
+                composite_environment: endpoint.composite_environment,
+            });
+        Ok(keep_state(builder, &dir)?
             // The Warren app's system tunnel walls a second tunnel to the relay
             // the two share: stand aside while the host route exits through
             // Warren, rather than leave the browser stalled behind a dead one.
             .stand_aside_behind_system_warren())
     }
+}
+
+fn unusable_state(_: std::io::Error) -> HostError {
+    HostError::new(
+        ErrorCode::Config,
+        "the helper state directory is not usable",
+    )
+}
+
+/// Keeps a channel's client state in its directory `dir` across restarts of
+/// the helper: the two anti-rollback floors, the first-use server key, and
+/// the anchors of [`anchor_store`]. Every browser of the account runs the
+/// helper over one state root, so these files are shared between its
+/// processes.
+pub(crate) fn keep_state(
+    builder: WarrenClientBuilder,
+    dir: &std::path::Path,
+) -> Result<WarrenClientBuilder, HostError> {
+    let relay = FileGenerationStore::new(dir.join("relay_generation")).map_err(unusable_state)?;
+    let multihop =
+        FileGenerationStore::new(dir.join("multihop_generation")).map_err(unusable_state)?;
+    let server_key = FileServerKeyStore::new(dir.join("server_key")).map_err(unusable_state)?;
+    Ok(builder
+        .generation_store(Arc::new(relay))
+        .multihop_generation_store(Arc::new(multihop))
+        .server_key_store(Arc::new(server_key))
+        .anchor_store(anchor_store(dir).map_err(unusable_state)?))
+}
+
+/// The anchors the `/v3` documents are verified under, at the generation
+/// their succession chains reached, and the `/v3` routes a verified
+/// document came from, kept in `dir/anchors` (the marks beside it): a
+/// restarted helper neither verifies under a generation it already left nor
+/// reads the legacy route of a route that answers 404 after serving it.
+pub(crate) fn anchor_store(
+    dir: &std::path::Path,
+) -> std::io::Result<Arc<dyn warren_sdk::AnchorStore>> {
+    Ok(Arc::new(warren_sdk::FileAnchorStore::new(
+        dir.join("anchors"),
+    )?))
 }
 
 /// Keeps the extension's device identity where the engine reads it, and
@@ -2114,6 +2163,336 @@ mod end_paths {
     fn a_disconnect_answers_within_its_bound_when_the_exit_is_gone() {
         disconnect_from_an_exit_that_stopped_answering(0x58, Duration::from_millis(500), true);
         disconnect_from_an_exit_that_stopped_answering(0x59, Duration::from_secs(8), true);
+    }
+}
+
+#[cfg(test)]
+mod v3_state {
+    //! What the helper keeps across a restart of its `/v3` reads, in the
+    //! channel's state directory: the routes a verified document came from,
+    //! whose later 404 stays a refusal, and the anchor generation reached
+    //! along a succession chain.
+
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use ed25519_dalek::SigningKey as LegacyKey;
+    use warren_contract::product::{Anchor, AnchorSuccessionChain};
+    use warren_contract::v3_read::FollowedAnchor;
+    use warren_discovery_core::suite_types::{
+        AnchorKey, HolderSeed, KeyClass, KeyPurpose, PolicyRow, SigAlg, SigPolicy, SigningKey,
+        TrustAnchor,
+    };
+    use warren_discovery_core::{
+        DirectoryTrustV3, EnvelopeTrust, RelayListV3, sign_relay_list_v2, sign_relay_list_v3,
+    };
+    use warren_sdk::api::{FollowedAnchors, HttpRequest, HttpResponse, TransportError};
+    use warrenguard_suite::signature::{SignedSuccession, SuccessionStatement};
+
+    use super::*;
+
+    const BASE: &str = "https://api.example.test";
+    const SUBJECT: &str = "warren/test/server";
+
+    /// Answers each path from a table, 404 for any other, and records every
+    /// path asked.
+    #[derive(Clone, Default)]
+    struct Routes {
+        answers: Arc<Mutex<HashMap<String, (u16, String)>>>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Routes {
+        fn serve(&self, path: &str, status: u16, body: impl Into<String>) -> &Self {
+            self.answers
+                .lock()
+                .unwrap()
+                .insert(path.to_owned(), (status, body.into()));
+            self
+        }
+
+        fn asked(&self, path: &str) -> bool {
+            self.asked.lock().unwrap().iter().any(|p| p == path)
+        }
+    }
+
+    impl HttpTransport for Routes {
+        async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let path = request
+                .url
+                .strip_prefix(BASE)
+                .unwrap_or(&request.url)
+                .to_owned();
+            self.asked.lock().unwrap().push(path.clone());
+            let (status, body) = self
+                .answers
+                .lock()
+                .unwrap()
+                .get(&path)
+                .cloned()
+                .unwrap_or((404, "not found".to_owned()));
+            Ok(HttpResponse::new(status, body.into_bytes()))
+        }
+    }
+
+    fn composite(seed: u8) -> SigningKey {
+        SigningKey::derive(
+            &HolderSeed::from_bytes([seed; 32]),
+            KeyClass::new("server").unwrap(),
+            SigAlg::ANCHOR,
+            KeyPurpose::Objects,
+        )
+        .unwrap()
+    }
+
+    fn row() -> PolicyRow {
+        PolicyRow::new(
+            SigPolicy::Hybrid,
+            vec![SigAlg::ANCHOR],
+            vec![SigAlg::ANCHOR],
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn signs_objects(key: &SigningKey) -> AnchorKey {
+        AnchorKey {
+            key: key.public_key().clone(),
+            purpose: KeyPurpose::Objects,
+        }
+    }
+
+    /// The server anchor at generation 1 under `key`, held as given.
+    fn held(key: &SigningKey) -> EnvelopeTrust {
+        EnvelopeTrust {
+            anchor: TrustAnchor::new(SUBJECT.as_bytes().to_vec(), 1, vec![signs_objects(key)]),
+            row: row(),
+        }
+    }
+
+    /// The statement that moves the server anchor to `generation`, held by
+    /// `next`, signed by the generation it replaces.
+    fn statement(signer: &SigningKey, next: &SigningKey, generation: u64) -> String {
+        let statement = SuccessionStatement {
+            subject: SUBJECT.as_bytes().to_vec(),
+            generation,
+            keys: vec![signs_objects(next)],
+        };
+        hex::encode(
+            SignedSuccession::sign(&statement, &[(signer, [7; 32])])
+                .unwrap()
+                .encode(),
+        )
+    }
+
+    fn chain(statements: &[String]) -> String {
+        serde_json::to_string(&AnchorSuccessionChain {
+            subject: SUBJECT.to_owned(),
+            statements_hex: statements.to_vec(),
+        })
+        .unwrap()
+    }
+
+    fn window() -> (u64, u64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        (now - 60, now + 3600)
+    }
+
+    /// The `/v3` list, generation 7, signed by `signer`.
+    fn v3(signer: &SigningKey) -> String {
+        let (signed_at, expires_at) = window();
+        let list = RelayListV3 {
+            nodes: Vec::new(),
+            generation: 7,
+            signed_at,
+            expires_at,
+        };
+        serde_json::to_string(&sign_relay_list_v3(&list, &[signer]).unwrap()).unwrap()
+    }
+
+    /// The `/v2` list, generation 9 (above the `/v3` one, so only the route
+    /// it is read from can refuse it), signed by `legacy`.
+    fn v2(legacy: &LegacyKey) -> String {
+        let (signed_at, expires_at) = window();
+        serde_json::to_string(&sign_relay_list_v2(
+            Vec::new(),
+            legacy,
+            9,
+            signed_at,
+            expires_at,
+        ))
+        .unwrap()
+    }
+
+    /// The helper's client over `dir`, pinning `legacy` for the `/v2` list.
+    fn builder(dir: &std::path::Path, legacy: &LegacyKey) -> WarrenClientBuilder {
+        let (identity, _phrase) = WarrenIdentity::generate();
+        let builder = client_builder(identity)
+            .api_base(BASE)
+            .server_pubkey_pin(hex::encode(legacy.verifying_key().as_bytes()))
+            .multihop_root_pubkey_pin("0".repeat(64));
+        keep_state(builder, dir).expect("the state directory is usable")
+    }
+
+    #[tokio::test]
+    async fn a_v3_route_that_served_a_verified_list_refuses_its_404_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, root, legacy) = (composite(1), composite(2), LegacyKey::from_bytes(&[3; 32]));
+        let trust = DirectoryTrustV3 {
+            server: held(&server),
+            root: held(&root),
+        };
+        let routes = Routes::default();
+        routes
+            .serve("/v3/exits", 200, v3(&server))
+            .serve("/v2/exits", 200, v2(&legacy));
+        builder(dir.path(), &legacy)
+            .directory_trust_v3(trust.clone())
+            .build_with_transport(routes)
+            .expect("build")
+            .fetch_exits()
+            .await
+            .expect("the /v3 list");
+
+        let restarted = Routes::default();
+        restarted.serve("/v2/exits", 200, v2(&legacy));
+        let refused = builder(dir.path(), &legacy)
+            .directory_trust_v3(trust)
+            .build_with_transport(restarted.clone())
+            .expect("build")
+            .fetch_exits()
+            .await
+            .expect_err("a 404 on a route that served a verified list is refused");
+
+        assert!(
+            matches!(
+                refused,
+                SdkError::Api(ClientError::DocumentWithdrawn { .. })
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            !restarted.asked("/v2/exits"),
+            "the legacy route is never read"
+        );
+        assert_eq!(
+            map_sdk_error(&refused),
+            HostError::new(
+                ErrorCode::Discovery,
+                "the API withdrew a signed document it served before"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn the_anchor_generation_reached_is_kept_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second, legacy) = (composite(1), composite(4), LegacyKey::from_bytes(&[3; 32]));
+        let followed = |dir: &std::path::Path| {
+            FollowedAnchors::new(
+                FollowedAnchor::new(
+                    TrustAnchor::new(SUBJECT.as_bytes().to_vec(), 1, vec![signs_objects(&first)]),
+                    row(),
+                    row(),
+                ),
+                None,
+                anchor_store(dir).expect("the anchor file opens"),
+            )
+        };
+        let routes = Routes::default();
+        routes
+            .serve(
+                "/v3/anchors/server/succession",
+                200,
+                chain(&[statement(&first, &second, 2)]),
+            )
+            .serve("/v3/exits", 200, v3(&second));
+        builder(dir.path(), &legacy)
+            .followed_anchors(followed(dir.path()))
+            .build_with_transport(routes)
+            .expect("build")
+            .fetch_exits()
+            .await
+            .expect("the /v3 list under the generation the chain reached");
+
+        let anchors = followed(dir.path());
+        assert_eq!(anchors.generation(Anchor::ServerKey), Some(2));
+        // The succession route no longer answers: the generation kept is
+        // what verifies the list.
+        let restarted = Routes::default();
+        restarted.serve("/v3/exits", 200, v3(&second));
+        let client = builder(dir.path(), &legacy)
+            .followed_anchors(anchors)
+            .build_with_transport(restarted.clone())
+            .expect("build");
+        client
+            .fetch_exits()
+            .await
+            .expect("the /v3 list under the generation kept");
+
+        restarted.serve("/v3/exits", 404, "not found");
+        assert!(matches!(
+            client.fetch_exits().await,
+            Err(SdkError::Api(ClientError::DocumentWithdrawn { .. }))
+        ));
+    }
+
+    #[test]
+    fn the_helper_reads_v3_under_the_channels_anchors() {
+        let dir = tempfile::tempdir().unwrap();
+        let (identity, _phrase) = WarrenIdentity::generate();
+        let client = build(
+            EngineBackend::new(dir.path().to_path_buf())
+                .client(identity, Channel::Beta)
+                .expect("beta is provisioned"),
+        )
+        .expect("build");
+
+        let followed = client
+            .api()
+            .followed_anchors()
+            .expect("the channel's composite anchors");
+        assert!(
+            followed.follows(),
+            "the shipped anchors follow their chains"
+        );
+        assert!(followed.directory_trust().is_some());
+    }
+
+    #[test]
+    fn an_anchor_file_that_cannot_be_read_refuses_the_state_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("anchors")).unwrap();
+        let (identity, _phrase) = WarrenIdentity::generate();
+
+        let refused = keep_state(client_builder(identity), dir.path())
+            .err()
+            .map(|e| e.code);
+
+        assert_eq!(refused, Some(ErrorCode::Config));
+    }
+
+    #[test]
+    fn a_signed_document_refused_or_withdrawn_crosses_as_discovery() {
+        let withdrawn = ClientError::DocumentWithdrawn {
+            route: "/v3/exits".to_owned(),
+        };
+        let refused = ClientError::DocumentRefused {
+            route: "/v3/exits".to_owned(),
+            reason: "bad signature".into(),
+        };
+        for error in [withdrawn, refused] {
+            let host = map_client_error(&error).code;
+            let engine = map_sdk_error(&SdkError::Api(error)).code;
+            assert_eq!((host, engine), (ErrorCode::Discovery, ErrorCode::Discovery));
+        }
+        assert_eq!(
+            map_client_error(&ClientError::ResponseTooLarge { limit: 1 }).code,
+            ErrorCode::Response
+        );
     }
 }
 

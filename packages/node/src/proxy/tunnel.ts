@@ -50,8 +50,10 @@ export interface ProxyTunnelOptions {
   /** Requests a dual-stack IPv6 allocation from exits that grant one. */
   requestIpv6?: boolean;
   /**
-   * Directory persisting the anti-rollback generation floors and the TOFU
-   * server pin across restarts. Without it they live in memory only.
+   * Directory persisting the anti-rollback generation floors, the TOFU
+   * server pin, and the anchor generation reached with the `/v3` routes a
+   * verified document came from, across restarts. Without it they live in
+   * memory only.
    */
   stateDir?: string;
   /**

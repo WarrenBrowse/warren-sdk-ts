@@ -27,7 +27,10 @@ The full engine surface is exposed: exit selection (`connect({ selector })`),
 failover exit lists, lifecycle state events (`onState`), an optional HTTP
 CONNECT listener, DAITA, IPv6 requests, a custom DNS server, live `metrics()`
 (one-shot datapath), NAT-PMP `forwardPort()`, and `stateDir` persistence of
-the anti-rollback floors and the TOFU server pin.
+the anti-rollback floors, the TOFU server pin, and the `/v3` anchors and
+route marks. A tunnel pinned to a channel's server keys and roots reads the
+signed documents from `/v3` under that channel's composite anchors, the
+legacy route only on a 404 from a route that never served it a verified one.
 
 `ProxyTunnel` loads the native addon lazily: importing the package never
 requires it, `isProxyDatapathAvailable()` reports capability, and `create()`

@@ -30,8 +30,10 @@ export interface WarrenProxyOptions {
   /** Requests a dual-stack IPv6 allocation from exits that grant one. */
   requestIpv6?: boolean;
   /**
-   * Directory to persist the anti-rollback floors and the TOFU server pin
-   * across restarts. Without it they live in memory only (reset per launch).
+   * Directory to persist the anti-rollback floors, the TOFU server pin, and
+   * the anchor generation reached with the `/v3` routes a verified document
+   * came from, across restarts. Without it they live in memory only (reset
+   * per launch).
    */
   stateDir?: string;
   /**
