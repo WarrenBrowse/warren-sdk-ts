@@ -34,7 +34,14 @@ export class WarrenWebClient {
     });
   }
 
-  /** `GET /v1/exits` (unsigned). The raw server-signed relay list JSON. */
+  /**
+   * `GET /v1/exits` (unsigned). The raw server-signed relay list JSON, as
+   * served and NOT verified: whatever answers for the API chose it. Read a
+   * list to act on through `@warrenbrowse/sdk-core`'s
+   * `SignedDocumentReader.relayList`, which verifies
+   * `/v3/exits` under the channel's anchor, falls back here on its `404`,
+   * and holds both to their expiry and anti-rollback floor.
+   */
   exits(): Promise<string> {
     return this.api.exits();
   }
@@ -52,8 +59,12 @@ export class WarrenWebClient {
     return this.api.pullPendingVoucher(wpid, pullSecret);
   }
 
-  /** The signed multi-hop directory JSON (unsigned): `GET /v2/multihop/directory`,
-   * falling back to `/v1` on a `404`; `null` when neither route publishes one. */
+  /**
+   * The signed multi-hop directory JSON (unsigned): `GET /v2/multihop/directory`,
+   * falling back to `/v1` on a `404`; `null` when neither route publishes one.
+   * Raw and NOT verified, as {@link exits}: read a directory to act on
+   * through `SignedDocumentReader.multihopDirectory`.
+   */
   multihopDirectory(): Promise<string | null> {
     return this.api.multihopDirectory();
   }

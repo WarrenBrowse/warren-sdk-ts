@@ -12,12 +12,14 @@ import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   InMemoryGenerationStore,
-  InMemoryServerKeyStore,
   NoRelayMatchError,
   ProxyTunnel,
+  SignedDocumentReader,
   WarrenApiClient,
   WarrenApiError,
   WarrenDiscoveryError,
+  WarrenDocumentError,
+  WarrenEnvelopeError,
   WarrenMnemonicError,
   WarrenProxyError,
   acceptSignedRelayList,
@@ -25,8 +27,10 @@ import {
   encodeAddress,
   isProxyDatapathAvailable,
   keyPairFromSeed,
+  productChannel,
   seedFromMnemonic,
   selectExit,
+  serverPubkeysFor,
   wipeKeyPair,
 } from '@warrenbrowse/sdk-node';
 
@@ -66,10 +70,22 @@ try {
   throw err;
 }
 
-// In-memory stores: the anti-rollback floor and the TOFU server pin last for
-// this process only. A real app supplies persistent implementations.
+// In-memory stores: the anti-rollback floor and the anchor reached last for
+// this process only. A real app supplies persistent implementations
+// (`fileGenerationStore`, `fileAnchorStore`).
 const generationStore = new InMemoryGenerationStore();
-const serverKeyStore = new InMemoryServerKeyStore();
+// The channel's server keys pin the datapath unless a deployment pin is given.
+const serverPins = PIN ? [PIN] : serverPubkeysFor(productChannel);
+// A deployment pin names an API whose anchor this build does not ship: its
+// frozen list is read under that pin. Otherwise `/v3/exits` is read under the
+// channel's anchor, and `/v1/exits` only on its 404.
+const documents = PIN
+  ? undefined
+  : new SignedDocumentReader({
+      client: apiClient,
+      channel: productChannel,
+      generationStores: { relayList: generationStore },
+    });
 
 const datapathAvailable = isProxyDatapathAvailable();
 
@@ -84,12 +100,9 @@ async function verifiedRelayList() {
   ) {
     return exitsCache.list;
   }
-  const raw = await apiClient.exits();
-  const list = acceptSignedRelayList(raw, {
-    pins: PIN ? [PIN] : undefined,
-    generationStore,
-    serverKeyStore,
-  });
+  const list = documents
+    ? await documents.relayList()
+    : acceptSignedRelayList(await apiClient.exits(), { pins: serverPins, generationStore });
   exitsCache = { list, fetchedAt: now };
   return list;
 }
@@ -147,7 +160,11 @@ function errorPayload(err) {
   if (err instanceof WarrenApiError) {
     return { status: 502, code: `api_${err.code}`, message: err.message };
   }
-  if (err instanceof WarrenDiscoveryError) {
+  if (
+    err instanceof WarrenDiscoveryError ||
+    err instanceof WarrenEnvelopeError ||
+    err instanceof WarrenDocumentError
+  ) {
     return { status: 502, code: `discovery_${err.code}`, message: err.message };
   }
   if (err instanceof WarrenMnemonicError) {
@@ -197,12 +214,12 @@ async function handleConnect(body) {
       chosen = selectExit(list.relays, { location });
     }
 
-    // Datapath pin: the explicit env pin when given, otherwise the signer key
-    // the control plane just verified (TOFU-pinned in serverKeyStore).
+    // Datapath pin: the keys the list was read under. A `/v3` list names its
+    // signer by a key id, never by a key the datapath can pin.
     const options = {
       mnemonic,
       apiBase: API_BASE,
-      serverPubkeyPin: PIN ?? list.serverPubkeyHex,
+      serverPubkeyPin: serverPins,
       onState: setTunnelState,
     };
     if (advanced.daita === true) options.daita = true;

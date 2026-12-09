@@ -42,11 +42,13 @@ Environment:
   The same holds for the proxy listeners' session credentials, which every
   client of the SOCKS5 and HTTP listeners must present: the dashboard shows
   the listener addresses only.
-- **Verified discovery**: exits come from `acceptSignedRelayList`, which
-  enforces the signature, expiry, anti-rollback and TOFU pinning. The example
-  uses the in-memory stores; a real app supplies persistent
-  `GenerationStore` / `ServerKeyStore` implementations so anti-rollback and the
-  TOFU pin survive restarts.
+- **Verified discovery**: exits come from `SignedDocumentReader.relayList`,
+  which reads `/v3/exits` under the channel's anchor (`/v1/exits` only on its
+  404) and enforces the signature, expiry and anti-rollback; with
+  `WARREN_SERVER_PUBKEY_PIN` set, from `acceptSignedRelayList` under that pin.
+  The example uses an in-memory floor; a real app supplies persistent
+  `GenerationStore` and `AnchorStore` implementations so anti-rollback and the
+  anchor reached survive restarts.
 - **Typed error handling**: `WarrenProxyError` / `WarrenApiError` /
   `WarrenDiscoveryError` codes are mapped to clean JSON error responses; raw
   causes and server bodies never reach the page.
