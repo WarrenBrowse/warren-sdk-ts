@@ -243,7 +243,9 @@ pub struct WarrenProxyOptions {
     /// rotation), on top of the constructor's `serverPubkeyPin`.
     pub server_pubkey_pins: Option<Vec<String>>,
     /// Trusts whatever root the directory's operational certificate names
-    /// when none is pinned: a test or a private deployment only.
+    /// when none is pinned: a test or a private deployment only. The `/v3`
+    /// documents are still read under the composite anchors of the
+    /// environment the server keys name, when they name one.
     pub allow_any_multihop_root: Option<bool>,
     /// Enables the DAITA uplink traffic-analysis defense on multihop tunnels.
     pub daita: Option<bool>,
@@ -1539,20 +1541,12 @@ fn proxy_builder(
     let servers: Vec<String> = std::iter::once(server_pubkey_pin)
         .chain(options.server_pubkey_pins.unwrap_or_default())
         .collect();
-    if let Some(environment) = composite_environment(&servers, &roots) {
-        // Only the environment: the pins stay the ones the caller named.
-        builder = builder.trust_anchors(&warren_sdk::product::TrustAnchors {
-            server_pubkeys_hex: Vec::new(),
-            multihop_root_pubkeys_hex: Vec::new(),
-            composite_environment: Some(environment),
-        });
-    }
-    for root in roots {
-        builder = builder.multihop_root_pubkey_pin(root);
-    }
-    for key in servers {
-        builder = builder.server_pubkey_pin(key);
-    }
+    // The keys pinned as named, and the composite anchors of the one
+    // environment they name: every signed document is then read from `/v3`
+    // under them, the legacy route only on a 404.
+    builder = builder.trust_anchors(&warren_sdk::product::TrustAnchors::from_pins(
+        &servers, &roots,
+    ));
     if let Some(machine) = options.daita_machine {
         builder = builder.daita_machine(machine);
     } else if options.daita.unwrap_or(false) {
@@ -1577,39 +1571,6 @@ fn proxy_builder(
         builder = builder.device(path, platform, device.app_version);
     }
     Ok(builder)
-}
-
-/// The environment whose composite anchors a proxy reads the `/v3`
-/// documents under, followed along their succession chains: the one
-/// environment whose key sets hold every server key and every root the
-/// proxy pins. A proxy pinned to an environment's keys talks to that
-/// environment's API, which signs under its anchors; one pinned to any
-/// other key (another deployment, a bench) or trusting any root reads the
-/// legacy routes alone. Two environments matching is no answer: following
-/// the wrong one refuses every document and never reads the legacy route.
-fn composite_environment(
-    servers: &[String],
-    roots: &[String],
-) -> Option<warren_sdk::product::Environment> {
-    use warren_sdk::product::Environment;
-
-    if roots.is_empty() {
-        return None;
-    }
-    let held = |keys: &[String], set: &[&str]| {
-        keys.iter()
-            .all(|key| set.iter().any(|known| known.eq_ignore_ascii_case(key)))
-    };
-    let mut matching = Environment::ALL.into_iter().filter(|env| {
-        env.server_pubkeys_hex().is_ok_and(|set| held(servers, set))
-            && env
-                .multihop_root_pubkeys_hex()
-                .is_ok_and(|set| held(roots, set))
-    });
-    match (matching.next(), matching.next()) {
-        (Some(environment), None) => Some(environment),
-        _ => None,
-    }
 }
 
 /// Keeps a proxy's client state in `dir` across restarts: the two
@@ -2713,21 +2674,23 @@ mod v3_state {
     }
 
     #[test]
-    fn a_proxy_pinned_to_a_channels_keys_follows_that_channels_anchors() {
-        let beta = warren_sdk::product::TrustAnchors::resolve(
-            warren_sdk::product::Channel::Beta,
-            None,
-            None,
-        )
-        .expect("beta is provisioned");
-        let followed = |server: String, roots: Vec<String>| {
+    fn a_proxy_follows_the_anchors_its_pins_name_through_the_sdk() {
+        use warren_sdk::product::{Channel, TrustAnchors};
+
+        let beta = TrustAnchors::resolve(Channel::Beta, None, None).expect("beta is provisioned");
+        let server = beta.server_pubkeys_hex[0].clone();
+        // What the proxy follows, and what `TrustAnchors::from_pins` names
+        // for the same pins: the rule is the SDK's alone.
+        let followed = |roots: Option<Vec<String>>| {
             let (identity, _mnemonic) = WarrenIdentity::generate();
-            proxy_builder(
+            let allow_any = roots.is_none();
+            let followed = proxy_builder(
                 identity,
                 BASE.to_owned(),
-                server,
+                server.clone(),
                 WarrenProxyOptions {
-                    multihop_root_pins_hex: Some(roots),
+                    multihop_root_pins_hex: roots.clone(),
+                    allow_any_multihop_root: Some(allow_any),
                     ..WarrenProxyOptions::default()
                 },
             )
@@ -2736,41 +2699,27 @@ mod v3_state {
             .expect("build")
             .api()
             .followed_anchors()
-            .map(|anchors| anchors.follows())
+            .map(|anchors| anchors.follows());
+            let named =
+                TrustAnchors::from_pins(std::slice::from_ref(&server), &roots.unwrap_or_default())
+                    .composite_environment;
+            (followed, named)
         };
 
         assert_eq!(
-            followed(
-                beta.server_pubkeys_hex[0].to_uppercase(),
-                beta.multihop_root_pubkeys_hex.clone()
-            ),
-            Some(true),
-            "the channel's API signs its /v3 documents under the channel's anchors"
+            followed(Some(beta.multihop_root_pubkeys_hex.clone())),
+            (Some(true), Some(warren_sdk::product::Environment::Beta))
         );
         assert_eq!(
-            followed("ab".repeat(32), beta.multihop_root_pubkeys_hex.clone()),
-            None,
-            "a server key of no channel is another deployment: legacy routes alone"
+            followed(None),
+            (Some(true), Some(warren_sdk::product::Environment::Beta)),
+            "a proxy trusting any root follows the environment its server key names"
         );
         assert_eq!(
-            followed(beta.server_pubkeys_hex[0].clone(), vec!["cd".repeat(32)]),
-            None,
-            "a root of no channel is another deployment"
+            followed(Some(vec!["cd".repeat(32)])),
+            (None, None),
+            "a root of no environment names none"
         );
-        let staging = warren_sdk::product::Environment::Staging;
-        if let (Ok(servers), Ok(roots)) = (
-            staging.server_pubkeys_hex(),
-            staging.multihop_root_pubkeys_hex(),
-        ) {
-            assert_eq!(
-                composite_environment(
-                    &[servers[0].to_owned()],
-                    &roots.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>()
-                ),
-                Some(staging),
-                "every environment of the contract, staging included"
-            );
-        }
     }
 
     #[test]

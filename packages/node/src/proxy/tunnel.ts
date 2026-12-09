@@ -41,7 +41,9 @@ export interface ProxyTunnelOptions {
    * tunnel is refused rather than left to trust the first root it meets. */
   channel?: ProductChannel;
   /** Trusts whatever root the directory's operational certificate names
-   * when none is pinned: a test or a private deployment only. */
+   * when none is pinned: a test or a private deployment only. The `/v3`
+   * documents are still read under the composite anchors of the
+   * environment the server keys name, when they name one. */
   allowAnyMultihopRoot?: boolean;
   /** Enables the DAITA uplink traffic-analysis defense on multihop tunnels. */
   daita?: boolean;

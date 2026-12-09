@@ -494,16 +494,17 @@ impl EngineBackend {
         })?;
         let dir = self.state_root.join(channel.name());
         std::fs::create_dir_all(&dir).map_err(unusable_state)?;
-        // The pins of the `/v2` routes, and the channel's composite anchors,
-        // which every signed document is read from `/v3` under, the legacy
-        // route only on a 404.
+        // The pins of the `/v2` routes, and the composite anchors of the one
+        // environment they name, which every signed document is read from
+        // `/v3` under, the legacy route only on a 404. A bench pinned to its
+        // own keys names none; one pinned to an environment's keys talks to
+        // that environment's API, and follows its anchors.
         let builder = client_builder(identity)
             .api_base(endpoint.api_base)
-            .trust_anchors(&product::TrustAnchors {
-                server_pubkeys_hex: endpoint.server_pins,
-                multihop_root_pubkeys_hex: endpoint.root_pins,
-                composite_environment: endpoint.composite_environment,
-            });
+            .trust_anchors(&product::TrustAnchors::from_pins(
+                &endpoint.server_pins,
+                &endpoint.root_pins,
+            ));
         Ok(keep_state(builder, &dir)?
             // The Warren app's system tunnel walls a second tunnel to the relay
             // the two share: stand aside while the host route exits through

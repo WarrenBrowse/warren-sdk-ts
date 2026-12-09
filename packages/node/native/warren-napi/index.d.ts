@@ -21,7 +21,9 @@ export interface WarrenProxyOptions {
    * on top of the constructor's `serverPubkeyPin`. */
   serverPubkeyPins?: string[];
   /** Trusts whatever root the directory names when none is pinned (a test or
-   * a private deployment only); otherwise the product root is pinned. */
+   * a private deployment only); otherwise the product root is pinned. The
+   * `/v3` documents are still read under the composite anchors of the
+   * environment the server keys name, when they name one. */
   allowAnyMultihopRoot?: boolean;
   /** Enables the DAITA uplink traffic-analysis defense on multihop tunnels. */
   daita?: boolean;
