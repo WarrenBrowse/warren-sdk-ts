@@ -129,6 +129,36 @@ export const ANCHOR_KEY_ROWS_BY_CHANNEL: Readonly<
 });
 
 /**
+ * The generation of each anchor's key set a build of `channel` ships, as
+ * warren-contract `AnchorTable::generation` holds it; the helper's tests hold
+ * this table to the contract's. A client that followed the anchor's
+ * succession holds a later generation, never a lower one.
+ */
+export const ANCHOR_GENERATION_BY_CHANNEL: Readonly<
+  Record<ProductChannel, Readonly<Record<AnchorName, number>>>
+> = Object.freeze({
+  prod: Object.freeze({ server: 1, multihopRoot: 1 }),
+  beta: Object.freeze({ server: 1, multihopRoot: 1 }),
+});
+
+/**
+ * The name of each anchor in its subject and its succession route, as
+ * warren-contract `Anchor::name` spells it; the helper's tests hold it there.
+ */
+export const ANCHOR_ROUTE_NAMES: Readonly<Record<AnchorName, string>> = Object.freeze({
+  server: 'server',
+  multihopRoot: 'multihop_root',
+});
+
+/**
+ * The subject the succession statements of `anchor` name for `channel`:
+ * `warren/<channel>/<anchor>`, as warren-contract `AnchorTable::subject`.
+ */
+export function anchorSubject(channel: ProductChannel, anchor: AnchorName): string {
+  return `warren/${channel}/${ANCHOR_ROUTE_NAMES[anchor]}`;
+}
+
+/**
  * The keys of one anchor of `channel`, parsed from its rows.
  * @throws {Error} on a malformed row, which the tests make unreachable.
  */

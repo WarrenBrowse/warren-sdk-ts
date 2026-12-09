@@ -1,0 +1,268 @@
+import type { TrustAnchor } from '../crypto/succession.js';
+import {
+  AnchorFollower,
+  type AnchorStore,
+  InMemoryAnchorStore,
+  anchorSuccessionPath,
+} from '../discovery/anchor-trust.js';
+import {
+  BROWSER_PROXY_DIRECTORY_PATH,
+  BROWSER_PROXY_DIRECTORY_PATH_V3,
+  MULTIHOP_DIRECTORY_PATH_V3,
+  RELAY_LIST_PATH_V3,
+  SESSION_TOKEN_DIRECTORY_PATH,
+  SESSION_TOKEN_DIRECTORY_PATH_V3,
+  verifyIssuerDirectoryV3,
+  verifyMultihopDirectoryV3,
+  verifyRelayListV3,
+} from '../discovery/documents-v3.js';
+import { type EnvelopeTrust, WarrenEnvelopeError } from '../discovery/envelope.js';
+import { WarrenDocumentError } from '../discovery/errors.js';
+import { type VerifiedDirectory, verifyMultihopDirectory } from '../discovery/multihop.js';
+import type { VerifiedRelayList } from '../discovery/relay.js';
+import { verifySignedRelayList } from '../discovery/verify.js';
+import type { TokenIssuerDirectory, TokenTransport } from '../edge/token-acquire.js';
+import {
+  type AnchorName,
+  type ProductChannel,
+  multihopRootPubkeysFor,
+  serverPubkeysFor,
+} from '../product.js';
+import type { WarrenApiClient } from './client.js';
+import { WarrenApiError } from './errors.js';
+
+/** Options of a {@link SignedDocumentReader}. */
+export interface SignedDocumentReaderOptions {
+  /** The API client the documents are fetched through. */
+  client: WarrenApiClient;
+  /** The channel whose anchors the `/v3` documents are verified under. */
+  channel: ProductChannel;
+  /**
+   * Where a reached anchor is persisted: the statements past the shipped
+   * generation, replayed at construction. Omitted: per instance.
+   */
+  anchorStore?: AnchorStore;
+  /** The keys the legacy relay list and directory are pinned to; omitted, the channel's. */
+  serverPins?: readonly string[];
+  /** The roots the legacy directory is pinned to; omitted, the channel's. */
+  rootPins?: readonly string[];
+  /**
+   * The anchors to start from instead of the ones the channel ships: a
+   * private deployment's, or a test's.
+   */
+  anchors?: Partial<Record<AnchorName, TrustAnchor>>;
+}
+
+const ANCHORS: readonly AnchorName[] = ['server', 'multihopRoot'];
+
+/** Whether `error` is a refusal under the held anchor, which a newer generation may lift. */
+function refusedUnderHeldAnchor(error: unknown): boolean {
+  return (
+    (error instanceof WarrenEnvelopeError && error.code === 'refused') ||
+    (error instanceof WarrenDocumentError && error.code === 'operational_certificate')
+  );
+}
+
+function chainOf(raw: string): readonly string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const statements = (parsed as { statements_hex?: unknown } | null)?.statements_hex;
+    if (Array.isArray(statements) && statements.every((s) => typeof s === 'string')) {
+      return statements;
+    }
+  } catch {
+    // A chain that does not parse moves nothing.
+  }
+  return [];
+}
+
+/**
+ * Reads the server-signed documents from their `/v3` routes, verified under
+ * the channel's anchors, and follows each anchor's succession (plan Lot 5b,
+ * rules R5 and R13).
+ *
+ * - A `/v3` route that answers `404` (an API that signs no set) sends the
+ *   read to the legacy route and its verifier. Any other failure on `/v3`,
+ *   a refused signature included, throws: a fallback there would let whoever
+ *   answers for the API downgrade a client to the legacy signature.
+ * - A channel whose table holds no current anchor key reads the legacy route
+ *   only, as the contract's `DirectoryTrustV3::shipped` leaves it.
+ * - The first read follows each anchor's published chain
+ *   (`/v3/anchors/{anchor}/succession`); a document refused under the held
+ *   anchor follows it again and is verified once more. The held generation
+ *   never drops: a shorter or older chain served later changes nothing.
+ */
+export class SignedDocumentReader {
+  private readonly client: WarrenApiClient;
+  private readonly channel: ProductChannel;
+  private readonly options: SignedDocumentReaderOptions;
+  private readonly followers: Readonly<Record<AnchorName, AnchorFollower | null>>;
+  private started: Promise<void> | undefined;
+
+  constructor(options: SignedDocumentReaderOptions) {
+    this.options = options;
+    this.client = options.client;
+    this.channel = options.channel;
+    const store = options.anchorStore ?? new InMemoryAnchorStore();
+    const follower = (anchor: AnchorName): AnchorFollower | null => {
+      const given = options.anchors?.[anchor];
+      return given !== undefined
+        ? new AnchorFollower(given, store)
+        : AnchorFollower.shipped(options.channel, anchor, store);
+    };
+    this.followers = {
+      server: follower('server'),
+      multihopRoot: follower('multihopRoot'),
+    };
+  }
+
+  /** The generation held for `anchor`, `undefined` when the channel has none to verify `/v3` under. */
+  anchorGeneration(anchor: AnchorName): number | undefined {
+    return this.followers[anchor]?.generation;
+  }
+
+  /**
+   * Follows each anchor's succession chain once. The first read calls it; a
+   * caller may call it at start. A chain the API cannot serve leaves the
+   * anchors where they are.
+   */
+  start(): Promise<void> {
+    this.started ??= this.follow(ANCHORS).then(
+      () => undefined,
+      (error: unknown) => {
+        if (!(error instanceof WarrenApiError)) throw error;
+      },
+    );
+    return this.started;
+  }
+
+  /** The relay list, from `GET /v3/exits`, or `GET /v1/exits` on its `404`. */
+  relayList(): Promise<VerifiedRelayList> {
+    return this.read(
+      RELAY_LIST_PATH_V3,
+      ['server'],
+      (raw, trust) => verifyRelayListV3(raw, trust('server')),
+      async () => verifySignedRelayList(await this.client.exits(), this.serverPins()),
+    );
+  }
+
+  /**
+   * The multi-hop directory, from `GET /v3/multihop/directory`, or the `/v2`
+   * and `/v1` routes on its `404`; `null` when no route publishes one.
+   */
+  multihopDirectory(): Promise<VerifiedDirectory | null> {
+    return this.read<VerifiedDirectory | null>(
+      MULTIHOP_DIRECTORY_PATH_V3,
+      ['server', 'multihopRoot'],
+      (raw, trust) =>
+        verifyMultihopDirectoryV3(raw, {
+          server: trust('server'),
+          root: trust('multihopRoot'),
+        }),
+      async () => {
+        const raw = await this.client.multihopDirectory();
+        return raw === null
+          ? null
+          : verifyMultihopDirectory(raw, this.serverPins(), this.rootPins());
+      },
+    );
+  }
+
+  /** The session token issuer directory, from `GET /v3/tokens/keys`, or `/v1` on its `404`. */
+  tokenDirectory(): Promise<TokenIssuerDirectory> {
+    return this.read(
+      SESSION_TOKEN_DIRECTORY_PATH_V3,
+      ['server'],
+      (raw, trust) => issuerDirectory(raw, SESSION_TOKEN_DIRECTORY_PATH, trust('server')),
+      () => this.client.getTokenDirectory(),
+    );
+  }
+
+  /** The browser proxy issuer directory, from `GET /v3/browser-proxy/keys`, or `/v1` on its `404`. */
+  browserProxyDirectory(): Promise<TokenIssuerDirectory> {
+    return this.read(
+      BROWSER_PROXY_DIRECTORY_PATH_V3,
+      ['server'],
+      (raw, trust) => issuerDirectory(raw, BROWSER_PROXY_DIRECTORY_PATH, trust('server')),
+      () => this.client.browserProxyTokenTransport().getDirectory(),
+    );
+  }
+
+  /** {@link WarrenApiClient.tokenTransport}, its directory read through this reader. */
+  tokenTransport(): TokenTransport {
+    return {
+      ...this.client.tokenTransport(),
+      getDirectory: () => this.tokenDirectory(),
+    };
+  }
+
+  /** {@link WarrenApiClient.browserProxyTokenTransport}, its directory read through this reader. */
+  browserProxyTokenTransport(): TokenTransport {
+    return {
+      ...this.client.browserProxyTokenTransport(),
+      getDirectory: () => this.browserProxyDirectory(),
+    };
+  }
+
+  private serverPins(): readonly string[] {
+    return this.options.serverPins ?? serverPubkeysFor(this.channel);
+  }
+
+  private rootPins(): readonly string[] {
+    return this.options.rootPins ?? multihopRootPubkeysFor(this.channel);
+  }
+
+  private async read<T>(
+    path: string,
+    anchors: readonly AnchorName[],
+    verify: (raw: string, trust: (anchor: AnchorName) => EnvelopeTrust) => T,
+    legacy: () => Promise<T>,
+  ): Promise<T> {
+    if (anchors.some((anchor) => this.followers[anchor] === null)) return legacy();
+    await this.start();
+    const raw = await this.client.document(path);
+    if (raw === null) return legacy();
+    const trust = (anchor: AnchorName): EnvelopeTrust => {
+      const follower = this.followers[anchor];
+      if (follower === null) throw new Error('unreachable: checked above');
+      return follower.trust();
+    };
+    try {
+      return verify(raw, trust);
+    } catch (error) {
+      if (!refusedUnderHeldAnchor(error)) throw error;
+      let advanced: boolean;
+      try {
+        advanced = await this.follow(anchors);
+      } catch {
+        throw error;
+      }
+      if (!advanced) throw error;
+      return verify(raw, trust);
+    }
+  }
+
+  /** Follows the chains of `anchors`; whether any anchor reached a newer generation. */
+  private async follow(anchors: readonly AnchorName[]): Promise<boolean> {
+    let advanced = false;
+    for (const anchor of anchors) {
+      const follower = this.followers[anchor];
+      if (follower === null) continue;
+      const raw = await this.client.document(anchorSuccessionPath(anchor));
+      if (raw === null) continue;
+      if (follower.follow(chainOf(raw)).advanced) advanced = true;
+    }
+    return advanced;
+  }
+}
+
+function issuerDirectory(raw: string, path: string, trust: EnvelopeTrust): TokenIssuerDirectory {
+  const { directory } = verifyIssuerDirectoryV3(raw, path, trust);
+  try {
+    return JSON.parse(directory) as TokenIssuerDirectory;
+  } catch (cause) {
+    throw new WarrenDocumentError('body', 'the issuer directory is not JSON', {
+      cause,
+    });
+  }
+}

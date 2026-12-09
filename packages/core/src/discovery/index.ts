@@ -1,6 +1,60 @@
 export { verifySignedRelayList, SIGNED_VERSION } from './verify.js';
 export { isExpired, type Relay, type VerifiedRelayList } from './relay.js';
-export { WarrenDiscoveryError, type WarrenDiscoveryErrorCode } from './errors.js';
+export {
+  WarrenDiscoveryError,
+  type WarrenDiscoveryErrorCode,
+  WarrenDocumentError,
+  type WarrenDocumentErrorCode,
+} from './errors.js';
+export {
+  ENVELOPE_SCHEMAS,
+  MAX_ENVELOPE_LEN,
+  WarrenEnvelopeError,
+  envelopeMessage,
+  openEnvelope,
+  parseEnvelope,
+  verifyEnvelope,
+  type EnvelopeTrust,
+  type SignedEnvelope,
+  type WarrenEnvelopeErrorCode,
+} from './envelope.js';
+export {
+  ANCHOR_OBJECT_ROW,
+  ANCHOR_SUCCESSION_ROW,
+  AnchorFollower,
+  InMemoryAnchorStore,
+  anchorSuccessionPath,
+  shippedAnchor,
+  type AnchorStore,
+  type FollowOutcome,
+} from './anchor-trust.js';
+export {
+  NODE_DIGEST_LEN,
+  attestationPayload,
+  exitPayload,
+  nodeDigest,
+  nodeListPayload,
+  operationalCertPayload,
+  relayPayload,
+  verifyNodeList,
+  verifyOperationalCert,
+  type NodeDescriptorV3,
+  type OperationalKeySet,
+  type TypedKey,
+} from './directory-chain-v3.js';
+export {
+  BROWSER_PROXY_DIRECTORY_PATH,
+  BROWSER_PROXY_DIRECTORY_PATH_V3,
+  MULTIHOP_DIRECTORY_PATH_V3,
+  RELAY_LIST_PATH_V3,
+  SESSION_TOKEN_DIRECTORY_PATH,
+  SESSION_TOKEN_DIRECTORY_PATH_V3,
+  verifyIssuerDirectoryV3,
+  verifyMultihopDirectoryV3,
+  verifyRelayListV3,
+  type DirectoryTrustV3,
+  type VerifiedIssuerDirectory,
+} from './documents-v3.js';
 export {
   verifyMultihopDirectory,
   isDirectoryExpired,

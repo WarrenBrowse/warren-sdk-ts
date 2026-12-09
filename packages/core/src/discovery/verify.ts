@@ -17,19 +17,23 @@ function fail(code: WarrenDiscoveryError['code'], message: string, cause?: unkno
   throw new WarrenDiscoveryError(code, message, cause !== undefined ? { cause } : undefined);
 }
 
-/** Validates an object's keys exactly: every required key present, no extras (deny_unknown_fields). */
+/**
+ * Validates an object's keys exactly: every required key present, no extras
+ * (deny_unknown_fields). `optionalKeys` null lets any other key through, for
+ * a body verified as received, where an unknown field breaks no signature.
+ */
 function asObject(
   v: unknown,
   keys: readonly string[],
   ctx: string,
-  optionalKeys: readonly string[] = [],
+  optionalKeys: readonly string[] | null = [],
 ): Record<string, unknown> {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) {
     fail('json', `${ctx} must be an object`);
   }
   const record = v as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!keys.includes(key) && !optionalKeys.includes(key)) {
+    if (optionalKeys !== null && !keys.includes(key) && !optionalKeys.includes(key)) {
       fail('json', `unknown field "${key}" in ${ctx}`);
     }
   }
@@ -105,20 +109,32 @@ interface CanonicalNode {
   tcp_fallback?: boolean;
 }
 
-function validateNode(raw: unknown, index: number): CanonicalNode {
+/**
+ * Validates one node. `lenient` lets unknown fields through at every level,
+ * for a node of a body verified as received (the `/v3` envelope), as serde
+ * reads the contract's `JsonNode`.
+ */
+function validateNode(raw: unknown, index: number, lenient = false): CanonicalNode {
+  const known = (optional: readonly string[] = []) => (lenient ? null : optional);
   const node = asObject(
     raw,
     ['id', 'exit_id', 'location', 'weight', 'active', 'egress', 'endpoints'],
     `nodes[${index}]`,
-    ['cover_domain', 'port_forward', 'tcp_fallback'],
+    known(['cover_domain', 'port_forward', 'tcp_fallback']),
   );
-  const location = asObject(node.location, ['country', 'city'], `nodes[${index}].location`);
-  const egress = asObject(node.egress, ['ipv4', 'ipv6'], `nodes[${index}].egress`);
+  const location = asObject(
+    node.location,
+    ['country', 'city'],
+    `nodes[${index}].location`,
+    known(),
+  );
+  const egress = asObject(node.egress, ['ipv4', 'ipv6'], `nodes[${index}].egress`, known());
   const endpoints = asArray(node.endpoints, `nodes[${index}].endpoints`).map((ep, j) => {
     const endpoint = asObject(
       ep,
       ['addr', 'family', 'listeners'],
       `nodes[${index}].endpoints[${j}]`,
+      known(),
     );
     const listeners = asArray(endpoint.listeners, `nodes[${index}].endpoints[${j}].listeners`).map(
       (l, k) => {
@@ -126,6 +142,7 @@ function validateNode(raw: unknown, index: number): CanonicalNode {
           l,
           ['port', 'transport', 'alpn'],
           `nodes[${index}].endpoints[${j}].listeners[${k}]`,
+          known(),
         );
         return {
           port: asU64(listener.port, 'port'),
@@ -226,6 +243,16 @@ function resolveRelay(node: CanonicalNode): Relay {
 }
 
 /**
+ * Resolves the node at `index` of a relay list body verified as received (the
+ * `/v3` envelope): the same checks as the frozen list, an unknown field
+ * ignored.
+ * @throws {WarrenDiscoveryError}
+ */
+export function resolveVerifiedNode(raw: unknown, index: number): Relay {
+  return resolveRelay(validateNode(raw, index, true));
+}
+
+/**
  * The keys a verifier pins: the caller's when it names some, else `product`,
  * else none when the caller allows any key.
  */
@@ -293,7 +320,7 @@ export function verifySignedRelayList(
   const generation = asU64(top.generation, 'generation');
   const signedAt = asU64(top.signed_at, 'signed_at');
   const expiresAt = asU64(top.expires_at, 'expires_at');
-  const nodes = asArray(top.nodes, 'nodes').map(validateNode);
+  const nodes = asArray(top.nodes, 'nodes').map((raw, i) => validateNode(raw, i));
 
   if (pins) {
     const got = serverPubkeyHex.toLowerCase();

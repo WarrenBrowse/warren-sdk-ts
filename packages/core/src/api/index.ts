@@ -1,4 +1,5 @@
 export { USER_AGENT, WarrenApiClient, type WarrenApiClientOptions } from './client.js';
+export { SignedDocumentReader, type SignedDocumentReaderOptions } from './signed-documents.js';
 export {
   AccountSession,
   REGISTRATION_RETRY_FIRST_SECS,

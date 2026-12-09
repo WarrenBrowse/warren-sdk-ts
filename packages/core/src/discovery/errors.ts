@@ -40,3 +40,41 @@ export class WarrenDiscoveryError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * Discriminator for {@link WarrenDocumentError}: what refuses a `/v3`
+ * document past its envelope, as warren-contract `IssuerDirectoryV3Error`
+ * and `DirectoryV3Error` with the engine's `ChainV3Error`.
+ */
+export type WarrenDocumentErrorCode =
+  /** The verified body is not the document its schema names. */
+  | 'body'
+  /** An issuer directory of another class than the one asked for. */
+  | 'path_mismatch'
+  /** The root's signatures over the operational key set leave the policy uncovered. */
+  | 'operational_certificate'
+  /** The certified operational key set holds a key its decoder refuses. */
+  | 'malformed_operational_key'
+  /** The certified operational key set holds no key of the frozen formats. */
+  | 'no_legacy_operational_key'
+  /** The operational signatures over the node list leave the policy uncovered. */
+  | 'node_list'
+  /** A node appears twice in the node list. */
+  | 'duplicate_node'
+  /** A node's relay and exit descriptors name two nodes. */
+  | 'node_mismatch'
+  /** A node's seal keys disagree with their registry length. */
+  | 'inconsistent_seal_keys'
+  /** A key, a digest or a signature set field is not well-formed. */
+  | 'malformed_key';
+
+/** A `/v3` document refused past its envelope. No key or body byte in the message. */
+export class WarrenDocumentError extends Error {
+  readonly code: WarrenDocumentErrorCode;
+
+  constructor(code: WarrenDocumentErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'WarrenDocumentError';
+    this.code = code;
+  }
+}

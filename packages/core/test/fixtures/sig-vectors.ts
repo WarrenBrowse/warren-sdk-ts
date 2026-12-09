@@ -1,8 +1,8 @@
 import { hexToBytes } from '@noble/hashes/utils';
 import {
-  type AnchorKey,
   PolicyRow,
   TrustAnchor,
+  type TrustAnchorKey,
   decodePublicKey,
   sigSuiteByTextId,
 } from '../../src/index.js';
@@ -43,7 +43,7 @@ export function rowOf(row: VectorRow): PolicyRow {
   return PolicyRow.fromTextIds(row.policy, row.offered, row.accepted, row.retired);
 }
 
-export function anchorKeysOf(keys: VectorKey[]): AnchorKey[] {
+export function anchorKeysOf(keys: VectorKey[]): TrustAnchorKey[] {
   return keys.map((k) => ({
     key: decodePublicKey(suiteId(k.alg), hexToBytes(k.public_key_hex)),
     purpose: k.purpose === 'succession_only' ? 'succession_only' : 'objects',

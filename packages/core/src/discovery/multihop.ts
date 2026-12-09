@@ -1,7 +1,11 @@
 import { ed25519 } from '@noble/curves/ed25519';
-import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { KEM_SUITE_FROZEN_CLASSICAL, KEM_SUITE_FROZEN_HYBRID } from '../crypto/kem-suite.js';
+import { SIG_SUITE_FROZEN_FORMATS } from '../crypto/sig-registry.js';
 import { verifyExitDescriptorPq } from '../edge/pq-descriptor.js';
 import { MULTIHOP_ROOT_PUBKEYS_HEX, SERVER_PUBKEYS_HEX } from '../product.js';
+import type { NodeDescriptorV3, TypedKey } from './directory-chain-v3.js';
+import { WarrenDocumentError } from './errors.js';
 import { pinsOrProduct } from './verify.js';
 
 /** Directory wire version this verifier accepts. */
@@ -97,17 +101,21 @@ function failJson(message: string, cause?: unknown): never {
   throw new WarrenDirectoryError('json', message, cause !== undefined ? { cause } : undefined);
 }
 
-/** Validates an object's keys: every required present, extras only from `optional`. */
+/**
+ * Validates an object's keys: every required present, extras only from
+ * `optional`, or any extra when `optional` is null (a body verified as
+ * received, where an unknown field breaks no signature).
+ */
 function asObject(
   v: unknown,
   required: readonly string[],
-  optional: readonly string[],
+  optional: readonly string[] | null,
   ctx: string,
 ): Record<string, unknown> {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) failJson(`${ctx} must be an object`);
   const record = v as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!required.includes(key) && !optional.includes(key)) {
+    if (optional !== null && !required.includes(key) && !optional.includes(key)) {
       failJson(`unknown field "${key}" in ${ctx}`);
     }
   }
@@ -190,23 +198,25 @@ interface CanonicalNode {
   edge_cert_sha256?: string;
 }
 
-function validateNode(raw: unknown, i: number): CanonicalNode {
+/** The nodes of a directory body: `lenient` lets unknown fields through (the `/v3` envelope). */
+function validateNode(raw: unknown, i: number, lenient = false): CanonicalNode {
+  const known = (optional: readonly string[]) => (lenient ? null : optional);
   const node = asObject(
     raw,
     ['relay', 'exit', 'country', 'city', 'weight', 'attestation_hex'],
-    ['asn', 'edge_cert_sha256'],
+    known(['asn', 'edge_cert_sha256']),
     `nodes[${i}]`,
   );
   const relayRaw = asObject(
     node.relay,
     ['relay_id', 'relay_ed25519_pubkey', 'endpoint', 'signature'],
-    ['endpoint_v6', 'cover_domain', 'tcp_fallback'],
+    known(['endpoint_v6', 'cover_domain', 'tcp_fallback']),
     `nodes[${i}].relay`,
   );
   const exitRaw = asObject(
     node.exit,
     ['exit_id', 'exit_ed25519_pubkey', 'exit_x25519_multihop_pubkey', 'signature'],
-    ['endpoint', 'cover_domain', 'dns_disabled', 'exit_mlkem768_pubkey'],
+    known(['endpoint', 'cover_domain', 'dns_disabled', 'exit_mlkem768_pubkey']),
     `nodes[${i}].exit`,
   );
 
@@ -491,7 +501,7 @@ export function verifyMultihopDirectory(
   const generation = asU64(top.generation, 'generation');
   const signedAt = asU64(top.signed_at, 'signed_at');
   const expiresAt = asU64(top.expires_at, 'expires_at');
-  const nodes = asArray(top.nodes, 'nodes').map(validateNode);
+  const nodes = asArray(top.nodes, 'nodes').map((raw, i) => validateNode(raw, i));
 
   if (serverPins) {
     const got = serverPubkeyHex.toLowerCase();
@@ -554,6 +564,19 @@ export function verifyMultihopDirectory(
   }
 
   // (3) every operational-signed part of each node; drop any not fully vouched.
+  const exits = vouchedExits(operational, nodes);
+  return {
+    exits,
+    generation,
+    signedAt,
+    expiresAt,
+    dropped: nodes.length - exits.length,
+    serverPubkeyHex: serverPubkeyHex.toLowerCase(),
+  };
+}
+
+/** The exits of `nodes` whose every descriptor `operational` vouches for. */
+function vouchedExits(operational: Uint8Array, nodes: readonly CanonicalNode[]): VerifiedExit[] {
   const exits: VerifiedExit[] = [];
   for (const n of nodes) {
     const vouch = vouchNode(operational, n);
@@ -576,13 +599,85 @@ export function verifyMultihopDirectory(
         : {}),
     });
   }
+  return exits;
+}
 
+/** A node of a `/v3` directory body, in the `/v2` form the chain re-verifies. */
+export type DirectoryNodeV2 = CanonicalNode;
+
+/**
+ * Validates the `/v2` node of a `/v3` directory entry: the same checks as
+ * `/v2`, an unknown field ignored.
+ * @throws {WarrenDirectoryError}
+ */
+export function directoryNodeOfV3(raw: unknown, index: number): DirectoryNodeV2 {
+  return validateNode(raw, index, true);
+}
+
+/**
+ * The key of the frozen formats an operational key set certifies, checked
+ * as a point the descriptors' verifier can read.
+ * @throws {WarrenDirectoryError} `invalid_hex`.
+ */
+export function frozenOperationalKey(bytes: Uint8Array): Uint8Array {
+  return pubkey(bytesToHex(bytes));
+}
+
+/** The exits of `nodes` whose every `/v2` descriptor `operational` vouches for. */
+export function vouchedExitsOf(
+  operational: Uint8Array,
+  nodes: readonly DirectoryNodeV2[],
+): VerifiedExit[] {
+  return vouchedExits(operational, nodes);
+}
+
+/**
+ * The descriptor the `/v3` node list vouches for about `n`, from its `/v2`
+ * descriptors as the engine's `NodeDescriptorV3::from_v2`: its frozen
+ * identity key, its hybrid seal key when it carries the post-quantum half
+ * (that half then the classical key), then its classical seal key, its DNS
+ * bit, AS and country; the extra keys appended.
+ * @throws {WarrenDocumentError} `node_mismatch` or `inconsistent_seal_keys`.
+ */
+export function descriptorOfV2Node(
+  n: DirectoryNodeV2,
+  extraIdentityKeys: readonly TypedKey[],
+  extraSealKeys: readonly TypedKey[],
+): NodeDescriptorV3 {
+  if (
+    n.relay.relay_id !== n.exit.exit_id ||
+    n.relay.relay_ed25519_pubkey !== n.exit.exit_ed25519_pubkey
+  ) {
+    throw new WarrenDocumentError('node_mismatch', 'relay and exit descriptors name two nodes');
+  }
+  const classical = hexToBytes(n.exit.exit_x25519_multihop_pubkey);
+  const sealKeys: TypedKey[] = [];
+  if (n.exit.exit_mlkem768_pubkey !== undefined) {
+    const half = hexToBytes(n.exit.exit_mlkem768_pubkey);
+    if (
+      half.length !==
+      KEM_SUITE_FROZEN_HYBRID.publicKeyLen - KEM_SUITE_FROZEN_CLASSICAL.publicKeyLen
+    ) {
+      throw new WarrenDocumentError('inconsistent_seal_keys', 'node seal keys are inconsistent');
+    }
+    sealKeys.push({
+      id: KEM_SUITE_FROZEN_HYBRID.id,
+      publicKey: concatBytes(half, classical),
+    });
+  }
+  sealKeys.push({ id: KEM_SUITE_FROZEN_CLASSICAL.id, publicKey: classical });
   return {
-    exits,
-    generation,
-    signedAt,
-    expiresAt,
-    dropped: nodes.length - exits.length,
-    serverPubkeyHex: serverPubkeyHex.toLowerCase(),
+    nodeId: hexToBytes(n.relay.relay_id),
+    identityKeys: [
+      {
+        id: SIG_SUITE_FROZEN_FORMATS.id,
+        publicKey: hexToBytes(n.relay.relay_ed25519_pubkey),
+      },
+      ...extraIdentityKeys,
+    ],
+    sealKeys: [...sealKeys, ...extraSealKeys],
+    dnsDisabled: n.exit.dns_disabled ?? false,
+    asn: n.asn,
+    country: n.country,
   };
 }

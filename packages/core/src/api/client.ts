@@ -401,6 +401,17 @@ export class WarrenApiClient {
     return this.expectOk(res).body;
   }
 
+  /**
+   * `GET <path>` (unsigned): the raw body of a signed document, `null` when
+   * the route answers `404` (an API that serves no such document). Any other
+   * failure throws, so a caller never takes another answer for an absent
+   * route: on `/v3`, only a `404` may lead to the legacy route.
+   * @throws {WarrenApiError}
+   */
+  async document(path: string): Promise<string | null> {
+    return this.multihopDirectoryAt(path);
+  }
+
   /** `GET /v1/tokens/keys` (unsigned). The anonymous session-token issuer
    * directory (per-epoch public keys + policy) an EdgeConnect client uses to
    * mint v7 tokens. */
