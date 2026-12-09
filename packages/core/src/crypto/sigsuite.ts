@@ -483,3 +483,39 @@ export function coversLoginRow(
       compositeVerify(login.publicKey, message, e.signature),
   );
 }
+
+/**
+ * Whether `entries` cover an account's succession row over `body` (policy
+ * `hybrid_with_hash_anchor`, plan rule R13): the composite signature of
+ * {@link coversLoginRow} and a valid SLH-DSA-SHA2-192s signature by the
+ * account anchor, the set's key that signs successions only. Neither alone
+ * moves the set.
+ */
+export function coversAccountSuccessionRow(
+  keys: readonly KeySetKey[],
+  body: Uint8Array,
+  entries: readonly SetEntry[],
+): boolean {
+  if (!coversLoginRow(keys, body, entries)) return false;
+  const anchor = keys.find(
+    (k) => k.alg === SUITE_ACCOUNT_HASH_ANCHOR && k.purpose === 'succession_only',
+  );
+  if (anchor === undefined) return false;
+  const id = keyId(SUITE_ACCOUNT_HASH_ANCHOR, anchor.publicKey);
+  const message = boundMessage(body);
+  return entries.some(
+    (e) =>
+      e.alg === SUITE_ACCOUNT_HASH_ANCHOR &&
+      equalBytes(e.keyId, id) &&
+      anchorVerify(anchor.publicKey, message, e.signature),
+  );
+}
+
+/** An account anchor's signature (FIPS 205, empty context), false on any throw. */
+function anchorVerify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
+  try {
+    return slh_dsa_sha2_192s.verify(publicKey, message, signature);
+  } catch {
+    return false;
+  }
+}

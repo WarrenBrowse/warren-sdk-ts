@@ -8,6 +8,7 @@ export {
   type KeySetAnswer,
 } from './account-keys.js';
 export {
+  keySetThatSigned,
   revocationMessageV2,
   verifyRevocationV2,
   type DeviceRevocationV2,
