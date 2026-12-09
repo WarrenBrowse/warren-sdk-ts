@@ -14,6 +14,8 @@ import {
   type HttpRequest,
   type HttpResponse,
   type HttpTransport,
+  REGISTRATION_RETRY_FIRST_SECS,
+  REGISTRATION_RETRY_MAX_SECS,
   SDK_CLIENT_LABEL,
   SDK_VERSION,
   WarrenApiClient,
@@ -54,6 +56,12 @@ interface ServerOptions {
   hybridOnly?: boolean;
   /** How many tagged requests answer `session_expired` before one passes. */
   expireSessions?: number;
+  /** The account moved to another phrase: logins and signed calls answer `account_closed`. */
+  closed?: boolean;
+  /** How many logins answer 503 before one is served. */
+  failLogins?: number;
+  /** How many registrations answer 503 before one is applied. */
+  failRegistrations?: number;
   /** The server clock. */
   now?: () => number;
 }
@@ -64,7 +72,13 @@ interface ServerOptions {
  * client that signs the wrong bytes is refused here as it would be there.
  */
 function fakeServer(options: ServerOptions = {}) {
-  const state = { registered: options.registered ?? false, expire: options.expireSessions ?? 0 };
+  const state = {
+    registered: options.registered ?? false,
+    expire: options.expireSessions ?? 0,
+    closed: options.closed ?? false,
+    failLogins: options.failLogins ?? 0,
+    failRegistrations: options.failRegistrations ?? 0,
+  };
   const requests: HttpRequest[] = [];
   const now = options.now ?? (() => NOW);
   const answer = (status: number, body: unknown): HttpResponse => ({
@@ -77,6 +91,10 @@ function fakeServer(options: ServerOptions = {}) {
       const path = new URL(req.url).pathname + new URL(req.url).search;
       if (path === '/v2/auth/login') {
         if (!options.v2) return answer(404, '');
+        if (state.failLogins > 0) {
+          state.failLogins -= 1;
+          return answer(503, '');
+        }
         const login = JSON.parse(req.body);
         expect(login.audience).toBe(AUDIENCE_API);
         expect(login.kind).toBe('account');
@@ -96,6 +114,7 @@ function fakeServer(options: ServerOptions = {}) {
         if (!coversLoginRow(accountKeySet().keys, message, entriesFromJson(login.signatures))) {
           return answer(401, { error: 'bad_signature' });
         }
+        if (state.closed) return answer(401, { error: 'account_closed' });
         return answer(200, {
           session_id_hex: SESSION_ID,
           session_key_hex: SESSION_KEY,
@@ -106,6 +125,10 @@ function fakeServer(options: ServerOptions = {}) {
       if (path === '/v2/keys/register') {
         if (!options.v2) return answer(404, '');
         if (options.registerStatus !== undefined) return answer(options.registerStatus, '');
+        if (state.failRegistrations > 0) {
+          state.failRegistrations -= 1;
+          return answer(503, '');
+        }
         const body = JSON.parse(req.body);
         expect(body.subject).toBe(ACCOUNT.address());
         const { statement, entries } = decodeSigned(hexToBytes(body.statement_hex));
@@ -141,6 +164,7 @@ function fakeServer(options: ServerOptions = {}) {
         );
         if (bytesToHex(tag) !== req.headers['X-Warren-Tag'])
           return answer(401, { error: 'bad_tag' });
+        if (state.closed) return answer(401, { error: 'account_closed' });
         if (state.expire > 0) {
           state.expire -= 1;
           return answer(401, { error: 'session_expired' });
@@ -148,6 +172,7 @@ function fakeServer(options: ServerOptions = {}) {
         return answer(200, { expires_at: 1893456000 });
       }
       if (req.headers['X-Warren-Sig'] !== undefined) {
+        if (state.closed) return answer(401, { error: 'account_closed' });
         if (options.hybridOnly) return answer(401, { error: 'update_required' });
         return answer(200, { expires_at: 1893456000 });
       }
@@ -244,9 +269,13 @@ describe('WarrenApiClient under authentication /v2', () => {
     const server = fakeServer({ v2: true, registered: false, registerStatus: 409 });
     const api = client(server.transport);
     const err = await api.subscription().catch((e) => e);
-    // The fake still holds no key set, so the second login is refused: what
-    // matters is that a 409 led to it rather than to /v1.
+    // The fake still holds no key set, so the login after it is refused, and
+    // so is the one more try a failed login gets: what matters is that a 409
+    // led to a login rather than to /v1.
     expect(server.paths()).toEqual([
+      'POST /v2/auth/login',
+      'POST /v2/keys/register',
+      'POST /v2/auth/login',
       'POST /v2/auth/login',
       'POST /v2/keys/register',
       'POST /v2/auth/login',
@@ -294,6 +323,149 @@ describe('WarrenApiClient under authentication /v2', () => {
     expect(err).toBeInstanceOf(WarrenApiError);
     expect(err.status).toBe(401);
     expect(server.paths().filter((p) => p.includes('login'))).toHaveLength(2);
+  });
+
+  it('a closed account is terminal and never logs in again', async () => {
+    const server = fakeServer({ v2: true, registered: true, closed: true });
+    const api = client(server.transport);
+
+    const first = await api.subscription().catch((e) => e);
+    const second = await api.check().catch((e) => e);
+
+    for (const err of [first, second]) {
+      expect(err).toBeInstanceOf(WarrenApiError);
+      expect(err.code).toBe('account_closed');
+    }
+    expect(server.paths()).toEqual(['POST /v2/auth/login']);
+  });
+
+  it('a running session of an account that moves is told the account closed, then stops', async () => {
+    const server = fakeServer({ v2: true, registered: true });
+    const api = client(server.transport);
+    await api.subscription();
+    server.state.closed = true;
+
+    const first = await api.subscription().catch((e) => e);
+    const second = await api.check().catch((e) => e);
+
+    expect(first.code).toBe('account_closed');
+    expect(second.code).toBe('account_closed');
+    expect(server.paths()).toEqual([
+      'POST /v2/auth/login',
+      'GET /v1/subscription',
+      'GET /v1/subscription',
+    ]);
+  });
+
+  it('an older build of a closed account is told the account closed', async () => {
+    const server = fakeServer({ closed: true });
+    const api = client(server.transport, { authV2: false });
+
+    const first = await api.subscription().catch((e) => e);
+    const second = await api.check().catch((e) => e);
+
+    expect(first.code).toBe('account_closed');
+    expect(second.code).toBe('account_closed');
+    expect(server.paths()).toEqual(['GET /v1/subscription']);
+  });
+
+  it('a failed renewal logs in once more before the call', async () => {
+    let now = NOW;
+    const server = fakeServer({ v2: true, registered: true });
+    const api = client(server.transport, { now: () => now });
+    await api.subscription();
+    now = NOW + 3600 - 60;
+    server.state.failLogins = 1;
+
+    const sub = await api.subscription();
+
+    expect(sub.expires_at).toBe(1893456000);
+    expect(server.paths().slice(2)).toEqual([
+      'POST /v2/auth/login',
+      'POST /v2/auth/login',
+      'GET /v1/subscription',
+    ]);
+  });
+
+  it('a renewal failing twice keeps the session that still runs', async () => {
+    let now = NOW;
+    const server = fakeServer({ v2: true, registered: true });
+    const api = client(server.transport, { now: () => now });
+    await api.subscription();
+    now = NOW + 3600 - 60;
+    server.state.failLogins = 2;
+
+    const sub = await api.subscription();
+
+    expect(sub.expires_at).toBe(1893456000);
+    expect(server.paths().slice(2)).toEqual([
+      'POST /v2/auth/login',
+      'POST /v2/auth/login',
+      'GET /v1/subscription',
+    ]);
+    expect(server.requests.at(-1)!.headers['X-Warren-Session']).toBe(SESSION_ID);
+  });
+
+  it('a login failing twice with no running session fails the call', async () => {
+    const server = fakeServer({ v2: true, registered: true, failLogins: 2 });
+    const api = client(server.transport);
+
+    const err = await api.subscription().catch((e) => e);
+
+    expect(err).toBeInstanceOf(WarrenApiError);
+    expect(err.status).toBe(503);
+    expect(server.paths()).toEqual(['POST /v2/auth/login', 'POST /v2/auth/login']);
+  });
+
+  it('a registration the API failed is retried after a backoff, on /v1 meanwhile', async () => {
+    let now = NOW;
+    const server = fakeServer({ v2: true, registered: false, failRegistrations: 1 });
+    const api = client(server.transport, { now: () => now });
+
+    await api.subscription();
+    now = NOW + REGISTRATION_RETRY_FIRST_SECS - 1;
+    await api.subscription();
+    expect(server.paths()).toEqual([
+      'POST /v2/auth/login',
+      'POST /v2/keys/register',
+      'GET /v1/subscription',
+      'GET /v1/subscription',
+    ]);
+    expect(server.requests.at(-1)!.headers['X-Warren-Sig']).toBeDefined();
+
+    now = NOW + REGISTRATION_RETRY_FIRST_SECS;
+    await api.subscription();
+    expect(server.paths().slice(4)).toEqual([
+      'POST /v2/auth/login',
+      'POST /v2/keys/register',
+      'POST /v2/auth/login',
+      'GET /v1/subscription',
+    ]);
+    expect(server.requests.at(-1)!.headers['X-Warren-Session']).toBe(SESSION_ID);
+  });
+
+  it('a registration failing again waits twice as long, up to the ceiling', async () => {
+    let now = NOW;
+    const server = fakeServer({ v2: true, registered: false, failRegistrations: 100 });
+    const api = client(server.transport, { now: () => now });
+    const registrations = () => server.paths().filter((p) => p.includes('register')).length;
+
+    await api.subscription();
+    now += REGISTRATION_RETRY_FIRST_SECS;
+    await api.subscription();
+    expect(registrations()).toBe(2);
+    now += 2 * REGISTRATION_RETRY_FIRST_SECS - 1;
+    await api.subscription();
+    expect(registrations()).toBe(2);
+    now += 1;
+    await api.subscription();
+    expect(registrations()).toBe(3);
+
+    for (let i = 0; i < 10; i++) {
+      now += REGISTRATION_RETRY_MAX_SECS;
+      await api.subscription();
+    }
+    expect(registrations()).toBe(13);
   });
 
   it('surfaces update_required as its own error code', async () => {

@@ -1,5 +1,9 @@
 export { USER_AGENT, WarrenApiClient, type WarrenApiClientOptions } from './client.js';
-export { AccountSession } from './account-session.js';
+export {
+  AccountSession,
+  REGISTRATION_RETRY_FIRST_SECS,
+  REGISTRATION_RETRY_MAX_SECS,
+} from './account-session.js';
 export {
   MAX_FORWARD_CORRECTION_SECS,
   SIGNATURE_WINDOW_SECS,

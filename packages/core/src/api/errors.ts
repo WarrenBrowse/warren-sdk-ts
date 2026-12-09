@@ -28,6 +28,13 @@ export type WarrenApiErrorCode =
    */
   | 'update_required'
   /**
+   * The account moved to another recovery phrase and is closed (`401
+   * {"error":"account_closed"}`). Terminal: the client signs nothing more for
+   * it until the wallet is locked or changed. Render it as "This account moved
+   * to another recovery phrase".
+   */
+  | 'account_closed'
+  /**
    * The device a registration, an issuance or a device route named was
    * revoked from another device of the account (`403
    * {"error":"device_revoked"}`). The client disconnects and forgets its

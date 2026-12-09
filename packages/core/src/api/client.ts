@@ -8,7 +8,11 @@ import type {
 } from '../edge/token-acquire.js';
 import { ACCOUNT_KIND, AccountKeys } from '../identity/account-keys.js';
 import { signWithKeyPair, signatureHeaders } from '../identity/signing.js';
-import { AccountSession } from './account-session.js';
+import {
+  AccountSession,
+  REGISTRATION_RETRY_FIRST_SECS,
+  REGISTRATION_RETRY_MAX_SECS,
+} from './account-session.js';
 import {
   AUDIENCE_API,
   HEADER_CLIENT,
@@ -158,6 +162,19 @@ function refuseUpdate(res: HttpResponse): HttpResponse {
     { status: 401 },
   );
 }
+
+function accountClosed(): WarrenApiError {
+  return new WarrenApiError('account_closed', 'this account moved to another recovery phrase', {
+    status: 401,
+  });
+}
+
+function isAccountClosed(error: unknown): boolean {
+  return error instanceof WarrenApiError && error.code === 'account_closed';
+}
+
+/** What a key set registration came to. */
+type Registration = 'held' | 'refused' | 'unavailable';
 
 const DEVICES_PATH = '/v1/devices';
 
@@ -529,7 +546,10 @@ export class WarrenApiClient {
    *
    * Under `/v2` the signed call carries the session's tag; a `session_expired`
    * refusal costs one login and the call again, never more. A `401
-   * update_required` throws `update_required` on either rule.
+   * update_required` throws `update_required` on either rule. A `401
+   * account_closed`, on either rule, throws `account_closed` and is terminal:
+   * every later signed call of the wallet throws it with no request, until
+   * {@link AccountSession.clear}.
    */
   private async request(
     method: string,
@@ -541,14 +561,24 @@ export class WarrenApiClient {
       return this.sendToFirstHostThatAnswers(method, path, body, this.baseHeaders(body));
     }
     const keys = this.requireKeys();
+    const state = this.accountSession;
+    state.bind(keys.address());
+    if (state.closed) throw accountClosed();
+    const settle = (res: HttpResponse): HttpResponse => {
+      if (parseAuthRefusal(res) === 'account_closed') {
+        state.close(keys.address());
+        throw accountClosed();
+      }
+      return refuseUpdate(res);
+    };
     const session = await this.sessionFor(keys);
-    if (session === undefined) return refuseUpdate(await this.v1Request(keys, method, path, body));
+    if (session === undefined) return settle(await this.v1Request(keys, method, path, body));
     const res = await this.sessionRequest(session, method, path, body);
-    if (parseAuthRefusal(res) !== 'session_expired') return refuseUpdate(res);
-    this.accountSession.drop(session);
+    if (parseAuthRefusal(res) !== 'session_expired') return settle(res);
+    state.drop(session);
     const fresh = await this.sessionFor(keys);
-    if (fresh === undefined) return refuseUpdate(await this.v1Request(keys, method, path, body));
-    return refuseUpdate(await this.sessionRequest(fresh, method, path, body));
+    if (fresh === undefined) return settle(await this.v1Request(keys, method, path, body));
+    return settle(await this.sessionRequest(fresh, method, path, body));
   }
 
   private requireKeys(): AccountKeys {
@@ -623,29 +653,72 @@ export class WarrenApiClient {
    * is none or it ends within `SESSION_RENEW_MARGIN_SECS`; `undefined` when
    * the call goes out under `/v1`. Calls that arrive during a login wait for
    * it rather than signing one of their own.
+   *
+   * A login that fails is tried once more before the call fails; when the
+   * second fails too, a session that has not ended yet (one being renewed
+   * early) still carries the call. A registration the API failed to decide
+   * leaves the call on `/v1` until its retry second.
    */
   private async sessionFor(keys: AccountKeys): Promise<SessionCredential | undefined> {
     if (!this.authV2) return undefined;
     const state = this.accountSession;
     state.bind(keys.address());
+    if (state.closed) throw accountClosed();
     if (state.v1Only) return undefined;
+    if (state.retryAt !== undefined && this.now() < state.retryAt) return undefined;
     const held = state.credential;
     if (held !== undefined && !held.needsRenewal(this.stampNow())) return held;
     if (state.pending === undefined) {
-      const pending: Promise<SessionCredential | undefined> = this.logIn(keys, state).finally(
-        () => {
-          if (state.pending === pending) state.pending = undefined;
-        },
-      );
+      const pending: Promise<SessionCredential | undefined> = this.logInOnceMore(
+        keys,
+        state,
+        held,
+      ).finally(() => {
+        if (state.pending === pending) state.pending = undefined;
+      });
       state.pending = pending;
     }
     return state.pending;
   }
 
   /**
+   * {@link logIn}, tried a second time when the first fails for any reason
+   * but a closed account. When both fail, `held` carries the call while it has
+   * not ended.
+   */
+  private async logInOnceMore(
+    keys: AccountKeys,
+    state: AccountSession,
+    held: SessionCredential | undefined,
+  ): Promise<SessionCredential | undefined> {
+    try {
+      return await this.logIn(keys, state);
+    } catch (error) {
+      if (isAccountClosed(error)) throw error;
+    }
+    try {
+      return await this.logIn(keys, state);
+    } catch (error) {
+      if (
+        !isAccountClosed(error) &&
+        held !== undefined &&
+        held.expiresAtUnixSecs > this.stampNow()
+      ) {
+        return held;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Logs in, registering the account's key set first when the API says it
    * holds none. Settles on `/v1` for an API without `/v2` and for a
-   * registration it refuses: the account then stays as it was.
+   * registration it refuses: the account then stays as it was. A
+   * registration the API failed to decide (a `5xx`) settles on `/v1` until a
+   * retry second, [`REGISTRATION_RETRY_FIRST_SECS`] after the first failure
+   * and twice the last wait after each later one, up to
+   * [`REGISTRATION_RETRY_MAX_SECS`]. A closed account is recorded and throws
+   * `account_closed`.
    */
   private async logIn(
     keys: AccountKeys,
@@ -656,11 +729,29 @@ export class WarrenApiClient {
       if (state.subject === subject) state.v1Only = true;
       return undefined;
     };
-    let res = await this.postLogin(keys);
+    const retryLater = () => {
+      const wait =
+        state.retryWait === undefined
+          ? REGISTRATION_RETRY_FIRST_SECS
+          : Math.min(state.retryWait * 2, REGISTRATION_RETRY_MAX_SECS);
+      if (state.subject === subject) {
+        state.retryWait = wait;
+        state.retryAt = this.now() + wait;
+      }
+      return undefined;
+    };
+    const refuseClosed = (res: HttpResponse): HttpResponse => {
+      if (parseAuthRefusal(res) !== 'account_closed') return res;
+      state.close(subject);
+      throw accountClosed();
+    };
+    let res = refuseClosed(await this.postLogin(keys));
     if (res.status === 404) return settleOnV1();
     if (parseAuthRefusal(res) === 'not_registered') {
-      if (!(await this.registerKeys(keys))) return settleOnV1();
-      res = await this.postLogin(keys);
+      const registration = await this.registerKeys(keys);
+      if (registration === 'refused') return settleOnV1();
+      if (registration === 'unavailable') return retryLater();
+      res = refuseClosed(await this.postLogin(keys));
       if (res.status === 404) return settleOnV1();
     }
     const granted = this.expectOk(refuseUpdate(res));
@@ -672,7 +763,11 @@ export class WarrenApiClient {
     }
     // The session it replaces is not wiped: a call still in flight under it
     // may need it for its clock retry, and it expires on its own.
-    if (state.subject === subject) state.credential = credential;
+    if (state.subject === subject) {
+      state.credential = credential;
+      state.retryAt = undefined;
+      state.retryWait = undefined;
+    }
     return credential;
   }
 
@@ -696,9 +791,10 @@ export class WarrenApiClient {
   /**
    * `POST /v2/keys/register`: generation 1 of the account's key set, signed
    * by the address key and by the login key. A `2xx` and a `409` (a key set
-   * already registered) both mean the account holds one.
+   * already registered) both mean the account holds one; a `5xx` means the
+   * API decided nothing, and any other answer refuses it.
    */
-  private async registerKeys(keys: AccountKeys): Promise<boolean> {
+  private async registerKeys(keys: AccountKeys): Promise<Registration> {
     const body = JSON.stringify(keys.registration());
     const res = await this.sendToFirstHostThatAnswers(
       'POST',
@@ -706,7 +802,9 @@ export class WarrenApiClient {
       body,
       this.baseHeaders(body),
     );
-    return res.status === 409 || (res.status >= 200 && res.status < 300);
+    if (res.status === 409 || (res.status >= 200 && res.status < 300)) return 'held';
+    if (res.status >= 500 && res.status < 600) return 'unavailable';
+    return 'refused';
   }
 
   /** Whether `res` is a `401` refusing `stamp` for the clock, after learning
