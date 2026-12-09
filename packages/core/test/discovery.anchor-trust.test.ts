@@ -49,11 +49,19 @@ const statement = (name: string): string => {
 const [st1, st2, st3] = ['st1', 'st2', 'st3'].map(statement) as [string, string, string];
 
 describe('shipped anchors', () => {
+  it('ships every anchor at the generation the contract table ships', () => {
+    // warren-contract `Environment::anchor_table` builds every table at generation 1.
+    expect(ANCHOR_GENERATION_BY_CHANNEL).toEqual({
+      prod: { server: 1, multihopRoot: 1 },
+      beta: { server: 1, multihopRoot: 1 },
+    });
+  });
+
   it('holds the current keys of beta at the shipped generation, under its subject', () => {
     for (const name of ['server', 'multihopRoot'] as const) {
       const anchor = shippedAnchor('beta', name);
       if (anchor === null) throw new Error(`beta ships its ${name} anchor`);
-      expect(anchor.generation).toBe(ANCHOR_GENERATION_BY_CHANNEL.beta[name]);
+      expect(anchor.generation).toBe(1);
       expect(new TextDecoder().decode(anchor.subject)).toBe(anchorSubject('beta', name));
       const current = anchorKeysFor('beta', name).filter((k) => k.status === 'current');
       expect(anchor.keys.map((k) => [k.purpose, bytesToHex(k.key.bytes)])).toEqual(
