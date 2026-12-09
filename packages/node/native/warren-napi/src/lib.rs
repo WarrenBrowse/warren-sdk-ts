@@ -61,6 +61,12 @@ fn map_client_error(e: ClientError) -> napi::Error {
             "not_authorized",
             "the exit refused the account: it has no active subscription",
         ),
+        // The account signs in under authentication /v2 only, and this build
+        // cannot: only an update ends it.
+        ClientError::UpdateRequired => err(
+            "update_required",
+            "this account needs a newer version of the SDK",
+        ),
         other => err("api", other),
     }
 }
@@ -88,6 +94,10 @@ fn map_first_session_error(e: &FirstSessionError) -> napi::Error {
             FatalCause::ClockSkew => err(
                 "clock_skew",
                 "the device clock is too far from the exits' clock",
+            ),
+            FatalCause::UpdateRequired => err(
+                "update_required",
+                "this exit needs a newer version of the SDK",
             ),
             // `PolicyRefused`, and a cause this build does not know yet: a
             // refusal all the same, never a retry.
@@ -1712,7 +1722,10 @@ mod tests {
 
     #[test]
     fn a_device_refusal_crosses_as_its_own_kind() {
-        let revoked = map_client_error(ClientError::DeviceRevoked { revocation: None });
+        let revoked = map_client_error(ClientError::DeviceRevoked {
+            revocation: None,
+            revocation_v2: None,
+        });
         assert!(
             revoked.reason.starts_with("device_revoked: "),
             "{}",
@@ -1723,6 +1736,22 @@ mod tests {
             capped.reason.starts_with("device_limit: "),
             "{}",
             capped.reason
+        );
+    }
+
+    #[test]
+    fn an_api_refusing_this_build_crosses_as_update_required() {
+        let api = map_client_error(ClientError::UpdateRequired);
+        assert!(
+            api.reason.starts_with("update_required: "),
+            "{}",
+            api.reason
+        );
+        let exit = map_first_session_error(&FirstSessionError::Refused(FatalCause::UpdateRequired));
+        assert!(
+            exit.reason.starts_with("update_required: "),
+            "{}",
+            exit.reason
         );
     }
 

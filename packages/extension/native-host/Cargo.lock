@@ -3150,10 +3150,12 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
+ "tokio",
  "warren-contract",
  "warren-discovery-core",
  "warren-identity",
  "warrenguard-multihop",
+ "warrenguard-suite",
  "warrenguard-tls",
  "warrenguard-token",
  "webpki-roots",
@@ -3223,6 +3225,7 @@ dependencies = [
  "thiserror",
  "warren-contract",
  "warrenguard-identity",
+ "warrenguard-suite",
  "zeroize",
 ]
 
@@ -3562,6 +3565,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hkdf",
+ "hmac 0.12.1",
  "ml-dsa",
  "p384",
  "postcard",

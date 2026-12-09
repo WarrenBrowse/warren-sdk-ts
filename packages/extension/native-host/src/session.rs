@@ -67,6 +67,10 @@ pub enum ErrorCode {
     /// The chosen location is withdrawn and no other exit took the session
     /// within the connect's bound.
     LocationUnavailable,
+    /// The account authenticates under authentication `/v2` only and this
+    /// build was refused: the user has to update it (wording key
+    /// `account_update_required`).
+    UpdateRequired,
 }
 
 impl ErrorCode {
@@ -96,6 +100,7 @@ impl ErrorCode {
             Self::ClockSkew => "clock_skew",
             Self::ExitUnreachable => "exit_unreachable",
             Self::LocationUnavailable => "location_unavailable",
+            Self::UpdateRequired => "update_required",
         }
     }
 }

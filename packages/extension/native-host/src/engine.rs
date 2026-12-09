@@ -73,6 +73,12 @@ pub fn map_client_error(e: &ClientError) -> HostError {
             ErrorCode::NotAuthorized,
             "the exit refused the account: it has no active subscription",
         ),
+        // The account signs in under authentication /v2 only, and this build
+        // cannot: only an update ends it.
+        ClientError::UpdateRequired => HostError::new(
+            ErrorCode::UpdateRequired,
+            "this account needs a newer version of the extension",
+        ),
         _ => HostError::new(ErrorCode::Transport, "the API request failed"),
     }
 }
@@ -89,7 +95,8 @@ pub fn map_sdk_error(e: &SdkError) -> HostError {
         SdkError::Api(
             inner @ (ClientError::DeviceRevoked { .. }
             | ClientError::DeviceLimitReached
-            | ClientError::NotSubscribed),
+            | ClientError::NotSubscribed
+            | ClientError::UpdateRequired),
         ) => map_client_error(inner),
         SdkError::Api(inner) => HostError::new(ErrorCode::Api, map_client_error(inner).message),
         SdkError::Discovery(_)
@@ -154,6 +161,10 @@ pub fn map_first_session_error(e: &FirstSessionError) -> HostError {
             FatalCause::ClockSkew => HostError::new(
                 ErrorCode::ClockSkew,
                 "the device clock is too far from the exits' clock",
+            ),
+            FatalCause::UpdateRequired => HostError::new(
+                ErrorCode::UpdateRequired,
+                "this exit needs a newer version of the extension",
             ),
             // `PolicyRefused`, and a cause this build does not know yet: a
             // refusal all the same, never a retry.
@@ -1424,11 +1435,37 @@ mod tests {
         assert_eq!(tunnel.client.device_id(), None);
     }
 
+    /// An API that refuses this build for a hybrid-only account, at the
+    /// control plane or as the datapath's fatal verdict, crosses as
+    /// `update_required`, the code the extension shows its update notice on.
+    #[test]
+    fn an_api_refusing_this_build_crosses_as_update_required() {
+        use warren_sdk::transport::FatalCause;
+        assert_eq!(ErrorCode::UpdateRequired.as_str(), "update_required");
+        assert_eq!(
+            map_client_error(&ClientError::UpdateRequired).code,
+            ErrorCode::UpdateRequired
+        );
+        assert_eq!(
+            map_sdk_error(&SdkError::Api(ClientError::UpdateRequired)).code,
+            ErrorCode::UpdateRequired
+        );
+        assert_eq!(
+            first_session_refusal(
+                &FirstSessionError::Refused(FatalCause::UpdateRequired),
+                false
+            )
+            .code,
+            ErrorCode::UpdateRequired
+        );
+    }
+
     #[test]
     fn a_device_refusal_crosses_as_its_own_code() {
         assert_eq!(
             map_sdk_error(&SdkError::Api(ClientError::DeviceRevoked {
-                revocation: None
+                revocation: None,
+                revocation_v2: None,
             }))
             .code,
             ErrorCode::DeviceRevoked
@@ -1438,7 +1475,11 @@ mod tests {
             ErrorCode::DeviceLimit
         );
         assert_eq!(
-            map_client_error(&ClientError::DeviceRevoked { revocation: None }).code,
+            map_client_error(&ClientError::DeviceRevoked {
+                revocation: None,
+                revocation_v2: None,
+            })
+            .code,
             ErrorCode::DeviceRevoked
         );
     }

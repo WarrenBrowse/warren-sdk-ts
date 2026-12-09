@@ -562,6 +562,7 @@ describe('ProxyTunnel device registration', () => {
       'clock_skew',
       'exit_unreachable',
       'location_unavailable',
+      'update_required',
     ] as const) {
       const native = new ScriptedNative(null);
       native.connect = async () => {
