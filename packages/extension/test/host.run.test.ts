@@ -204,7 +204,12 @@ describe('the Node host relay list', () => {
     await expect(hostRelayList({ stateDir: stateDir() }, 'beta', client)).rejects.toMatchObject({
       code: 'server_pubkey_mismatch',
     });
-    expect(asked).toEqual(['/v3/anchors/server/succession', '/v3/exits', '/v1/exits']);
+    expect(asked).toEqual([
+      '/v3/anchors/server/succession',
+      '/v3/anchors/multihop_root/succession',
+      '/v3/exits',
+      '/v1/exits',
+    ]);
   });
 
   it('never reads /v1 when the /v3 list is refused', async () => {
