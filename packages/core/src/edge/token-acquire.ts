@@ -16,6 +16,7 @@
 import { bytesToHex } from '@noble/hashes/utils';
 import { base64urlnopad } from '@scure/base';
 import type { DeviceId, DeviceRegistration, DeviceView } from '../api/dto.js';
+import { tokenSuiteForType } from '../crypto/token-suite.js';
 import { WarrenEdgeError } from './errors.js';
 import { deterministicTokenRandom } from './token-blinding.js';
 import {
@@ -86,17 +87,28 @@ export interface TokenTransport {
 
 /**
  * Resolves the {@link IssuerPublicKey} for `epoch` from a directory, verifying
- * the derived key id matches the published `token_key_id`.
+ * that the directory's token type is a suite of the registry, that the key's
+ * modulus is that suite's size, and that the derived key id matches the
+ * published `token_key_id`.
  *
- * @throws {WarrenEdgeError} `token_issuer` if no key covers `epoch` or the key
- * id does not match.
+ * @throws {WarrenEdgeError} `token_issuer` if the token type names no known
+ * suite, no key covers `epoch`, the modulus has another size, or the key id
+ * does not match.
  */
 export function issuerKeyForEpoch(directory: TokenIssuerDirectory, epoch: number): IssuerPublicKey {
+  const suite = tokenSuiteForType(directory.token_type);
+  if (suite === undefined) {
+    throw new WarrenEdgeError('token_issuer', 'the directory token type is not a known suite');
+  }
   const entry = directory.keys.find((k) => k.epoch === epoch);
   if (!entry) {
     throw new WarrenEdgeError('token_issuer', `no issuer key for epoch ${epoch}`);
   }
   const pk = issuerPublicKeyFromSpki(base64urlnopad.decode(entry.spki_b64));
+  // Sized in whole bytes, as the engine reads it (`warrenguard-token`).
+  if (Math.ceil(pk.n.toString(2).length / 8) * 8 !== suite.modulusBits) {
+    throw new WarrenEdgeError('token_issuer', 'issuer key modulus is not the token suite size');
+  }
   const derivedKeyId = bytesToHex(pk.keyId);
   if (derivedKeyId !== entry.token_key_id) {
     throw new WarrenEdgeError(

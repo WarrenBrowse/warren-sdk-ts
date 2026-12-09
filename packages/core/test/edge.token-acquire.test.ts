@@ -184,6 +184,24 @@ describe('acquireTokens (v7 session-token acquisition flow)', () => {
     expect(large.sent[0]?.slice(0, 3)).toEqual(small.sent[0]);
   });
 
+  it('refuses a directory whose token type names no suite of the registry', async () => {
+    const base = fakeTransport();
+    for (const tokenType of [0, 1, 3, 0xffff]) {
+      const transport: TokenTransport = {
+        async getDirectory() {
+          return { ...(await base.getDirectory()), token_type: tokenType };
+        },
+        issue: base.issue,
+      };
+      const promise = acquireTokens(transport, {
+        nowUnixSecs: EPOCH * EPOCH_SECS + 10,
+        count: 1,
+        blindingKey: BLINDING_KEY,
+      });
+      await expect(promise).rejects.toThrow(/token type/);
+    }
+  });
+
   it('rejects an epoch the issuer refused', async () => {
     const base = fakeTransport();
     const transport: TokenTransport = {
