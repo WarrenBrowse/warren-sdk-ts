@@ -1589,20 +1589,9 @@ fn keep_state(
         .generation_store(Arc::new(relay_gen))
         .multihop_generation_store(Arc::new(mh_gen))
         .server_key_store(Arc::new(key_store))
-        .anchor_store(anchor_store(dir).map_err(|e| {
-            // Read as no mark, a marks file that does not parse would turn
-            // every sticky `/v3` route back into one that falls back: the
-            // SDK refuses it and leaves it as it is, for its owner to
-            // repair or remove, so the refusal names it.
-            if e.kind() == std::io::ErrorKind::InvalidData {
-                err(
-                    "config",
-                    "persistence state directory is refused: its /v3 marks file (anchors.v3-seen) does not parse",
-                )
-            } else {
-                io_err(e)
-            }
-        })?))
+        // A marks file that cannot be read heals to every route marked in
+        // the SDK's store, so the proxy builds on it.
+        .anchor_store(anchor_store(dir).map_err(io_err)?))
 }
 
 /// The anchors the `/v3` documents are verified under, at the generation
@@ -2761,36 +2750,44 @@ mod v3_state {
     }
 
     #[test]
-    fn a_marks_file_that_does_not_parse_refuses_the_state_directory_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let marks = dir.path().join("anchors.v3-seen");
-        std::fs::write(&marks, b"not json").unwrap();
-        let (identity, _mnemonic) = WarrenIdentity::generate();
+    fn a_marks_file_that_cannot_be_read_heals_to_every_route_marked_and_the_proxy_builds() {
+        for damaged in [
+            &b"not json"[..],
+            b"",
+            b"[7]",
+            b"{\"all_routes_marked\":false}",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let marks = dir.path().join("anchors.v3-seen");
+            std::fs::write(&marks, damaged).unwrap();
+            let (identity, _mnemonic) = WarrenIdentity::generate();
 
-        let refused = proxy_builder(
-            identity,
-            BASE.to_owned(),
-            "ab".repeat(32),
-            WarrenProxyOptions {
-                allow_any_multihop_root: Some(true),
-                state_dir: Some(dir.path().to_string_lossy().into_owned()),
-                ..WarrenProxyOptions::default()
-            },
-        )
-        .err()
-        .map(|e| e.reason);
+            let built = proxy_builder(
+                identity,
+                BASE.to_owned(),
+                "ab".repeat(32),
+                WarrenProxyOptions {
+                    allow_any_multihop_root: Some(true),
+                    state_dir: Some(dir.path().to_string_lossy().into_owned()),
+                    ..WarrenProxyOptions::default()
+                },
+            );
 
-        assert_eq!(
-            refused.as_deref(),
-            Some(
-                "config: persistence state directory is refused: its /v3 marks file (anchors.v3-seen) does not parse"
-            )
-        );
-        assert_eq!(
-            std::fs::read(&marks).unwrap(),
-            b"not json",
-            "the file is left as it is"
-        );
+            assert!(
+                built.is_ok(),
+                "the proxy builds on a damaged marks file: {:?}",
+                built.err().map(|e| e.reason)
+            );
+            let healed: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&marks).unwrap()).unwrap();
+            assert_eq!(healed, serde_json::json!({ "all_routes_marked": true }));
+            // Read back by a restarted proxy: every document route is
+            // marked, so a 404 on it is refused; no succession route is.
+            let seen = anchor_store(dir.path()).unwrap().load_seen("beta");
+            assert!(seen.is_seen("/v3/exits"));
+            assert!(seen.is_seen("/v3/tokens/keys"));
+            assert!(!seen.is_seen("/v3/anchors/server/succession"));
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ hex = "0.4"
 # warren-sdk. Cargo.lock is not tracked here, so this rev is the whole pin. To
 # build against a working copy of warren-sdk-rs instead, use the gitignored
 # override described in ../README.md.
-warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "db07d637b726dbc092e65eab66f57833fb186ece" }
+warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "b1a95b6045df1e47ddef217aef82095f70ce83ef" }
 
 [dev-dependencies]
 # The SDK's fake exits, which record every setup request they read, from the
@@ -29,8 +29,8 @@ tempfile = "3"
 # Sign the `/v3` documents and the succession statements the anchor tests
 # serve, at the revs the pinned warren-sdk-rs names (the [patch] below
 # resolves them from the sibling checkouts).
-warren-contract = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "ad4ca5ad18e28dce10bf743ba96e28c4a401d76e" }
-warren-discovery-core = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "ad4ca5ad18e28dce10bf743ba96e28c4a401d76e" }
+warren-contract = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "cb4a5ca193daab2d8021c8c278affd7865df2711" }
+warren-discovery-core = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "cb4a5ca193daab2d8021c8c278affd7865df2711" }
 warrenguard-suite = { git = "https://github.com/WarrenBrowse/warrenguard.git", rev = "0e5d030e88bf421ee35d9ff162f19955358be1f3" }
 serde_json = "1"
 
