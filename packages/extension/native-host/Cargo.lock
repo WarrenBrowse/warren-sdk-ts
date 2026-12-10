@@ -3353,6 +3353,7 @@ dependencies = [
  "nix 0.31.3",
  "rand 0.8.8",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror",
@@ -3508,7 +3509,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-natpmp-server"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=0e5d030e88bf421ee35d9ff162f19955358be1f3#0e5d030e88bf421ee35d9ff162f19955358be1f3"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=60f6196a8e44b9747616b6237bb102a09810b85c#60f6196a8e44b9747616b6237bb102a09810b85c"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3584,7 +3585,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-systool"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=0e5d030e88bf421ee35d9ff162f19955358be1f3#0e5d030e88bf421ee35d9ff162f19955358be1f3"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=60f6196a8e44b9747616b6237bb102a09810b85c#60f6196a8e44b9747616b6237bb102a09810b85c"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",

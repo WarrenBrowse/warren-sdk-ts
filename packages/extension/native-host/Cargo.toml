@@ -32,7 +32,7 @@ bench = []
 # the Node host carry one engine. Local builds and CI resolve it from a
 # checkout through the gitignored override described in
 # packages/extension/README.md ("Building the helper").
-warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "b1a95b6045df1e47ddef217aef82095f70ce83ef" }
+warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "a696fe3fe5945808120700c950b9cde9e520539a" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -56,7 +56,7 @@ ed25519-dalek = "2"
 # resolves them from the sibling checkouts).
 warren-contract = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "cb4a5ca193daab2d8021c8c278affd7865df2711" }
 warren-discovery-core = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "cb4a5ca193daab2d8021c8c278affd7865df2711" }
-warrenguard-suite = { git = "https://github.com/WarrenBrowse/warrenguard.git", rev = "0e5d030e88bf421ee35d9ff162f19955358be1f3" }
+warrenguard-suite = { git = "https://github.com/WarrenBrowse/warrenguard.git", rev = "60f6196a8e44b9747616b6237bb102a09810b85c" }
 
 [lints.rust]
 unsafe_code = "forbid"
