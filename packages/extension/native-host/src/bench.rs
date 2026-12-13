@@ -190,8 +190,20 @@ mod tests {
             end.root_pins,
             vec![product::MULTIHOP_ROOT_PUBKEY_HEX.to_owned()]
         );
-        let refused = endpoint(Channel::Prod).expect_err("prod has no key in the table");
-        assert_eq!(refused.anchor, product::Anchor::ServerKey);
+        let prod = endpoint(Channel::Prod).expect("prod is provisioned");
+        let table = product::Environment::Prod;
+        assert_eq!(prod.api_base, Channel::Prod.api_url());
+        assert_eq!(
+            prod.server_pins,
+            table.server_pubkeys_hex().expect("table row").to_vec()
+        );
+        assert_eq!(
+            prod.root_pins,
+            table
+                .multihop_root_pubkeys_hex()
+                .expect("table row")
+                .to_vec()
+        );
         for channel in [Channel::Prod, Channel::Beta] {
             let line = version_line(channel);
             assert_eq!(

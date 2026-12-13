@@ -146,11 +146,11 @@ describe('SignedDocumentReader: the /v3 route and its fallback', () => {
     expect(asked).not.toContain('/v1/exits');
   });
 
-  it('reads the legacy route only, for a channel that ships no anchor', async () => {
+  it('asks /v3 first on prod, which ships its anchors, and falls back on an unmarked 404', async () => {
     const { client, asked } = api({ '/v1/tokens/keys': ok('{"keys":[]}') });
     const prod = new SignedDocumentReader({ client, channel: 'prod' });
     expect(await prod.tokenDirectory()).toEqual({ keys: [] });
-    expect(asked).toEqual(['/v1/tokens/keys']);
+    expect(asked.slice(-2)).toEqual(['/v3/tokens/keys', '/v1/tokens/keys']);
   });
 
   it('reads an issuer directory from /v3 and hands back the text the plain route serves', async () => {

@@ -73,9 +73,17 @@ describe('shipped anchors', () => {
     expect(anchorSuccessionPath('multihopRoot')).toBe('/v3/anchors/multihop_root/succession');
   });
 
-  it('ships no anchor for a channel whose table has no current key', () => {
-    expect(shippedAnchor('prod', 'server')).toBeNull();
-    expect(AnchorFollower.shipped('prod', 'multihopRoot')).toBeNull();
+  it('holds the current keys of prod under its own subject, apart from beta', () => {
+    for (const name of ['server', 'multihopRoot'] as const) {
+      const prod = shippedAnchor('prod', name);
+      const beta = shippedAnchor('beta', name);
+      if (prod === null || beta === null) throw new Error(`each channel ships its ${name} anchor`);
+      expect(prod.generation).toBe(1);
+      expect(new TextDecoder().decode(prod.subject)).toBe(anchorSubject('prod', name));
+      const keys = (anchor: typeof prod) => anchor.keys.map((k) => bytesToHex(k.key.bytes));
+      expect(keys(prod).some((key) => keys(beta).includes(key))).toBe(false);
+    }
+    expect(AnchorFollower.shipped('prod', 'multihopRoot')).not.toBeNull();
   });
 
   it('holds documents and successions to the contract rows', () => {

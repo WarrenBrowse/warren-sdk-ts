@@ -1654,39 +1654,18 @@ mod tests {
             channel: Some(channel),
             ..TunnelInit::default()
         };
-        backend
-            .create_tunnel(
-                Zeroizing::new(phrase.clone()),
-                Arc::clone(&sink),
-                init(Channel::Beta),
-            )
-            .await
-            .map(|_| ())
-            .expect("a tunnel builds offline");
-        assert!(dir.path().join(Channel::Beta.name()).is_dir());
-    }
-
-    #[tokio::test]
-    async fn a_channel_with_no_key_to_pin_opens_no_tunnel_and_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = EngineBackend::new(dir.path().to_path_buf());
-        let (_identity, phrase) = WarrenIdentity::generate();
-
-        let refused = backend
-            .create_tunnel(
-                Zeroizing::new(phrase),
-                Arc::new(|_| {}),
-                TunnelInit {
-                    channel: Some(Channel::Prod),
-                    ..TunnelInit::default()
-                },
-            )
-            .await
-            .err()
-            .expect("prod has no key in the contract's table");
-
-        assert_eq!(refused.code, ErrorCode::Config);
-        assert!(!dir.path().join(Channel::Prod.name()).exists());
+        for channel in [Channel::Beta, Channel::Prod] {
+            backend
+                .create_tunnel(
+                    Zeroizing::new(phrase.clone()),
+                    Arc::clone(&sink),
+                    init(channel),
+                )
+                .await
+                .map(|_| ())
+                .expect("a tunnel builds offline");
+            assert!(dir.path().join(channel.name()).is_dir(), "{channel:?}");
+        }
     }
 }
 

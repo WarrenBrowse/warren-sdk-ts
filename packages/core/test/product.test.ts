@@ -51,15 +51,19 @@ describe('release channel anchors', () => {
 });
 
 describe('trust anchors per channel', () => {
-  it('pins the beta keys of warren-contract for beta, and none for prod', () => {
+  it('pins the keys of warren-contract for each channel, and none of another', () => {
     expect(SERVER_PUBKEYS_HEX_BY_CHANNEL.beta).toEqual([
       '4c2c9253c426ae4db4cc88703f9ac802a020420c7fea6479c87af530ada72c3e',
     ]);
     expect(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta).toEqual([
       '33cd9279ad06d1ee884235e763b876fa70598094944bdcfb82375bd9aaa67b08',
     ]);
-    expect(SERVER_PUBKEYS_HEX_BY_CHANNEL.prod).toEqual([]);
-    expect(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.prod).toEqual([]);
+    expect(SERVER_PUBKEYS_HEX_BY_CHANNEL.prod).toEqual([
+      'f8712a9b80a663ba2a1f2fe37520346930745e4c4bcb69151d577f652e3cfc78',
+    ]);
+    expect(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.prod).toEqual([
+      'b615ca773fef303678955afb2f92ea3aacbc0a6181a04a2eccea1c1759e7d0d1',
+    ]);
   });
 
   it('exposes the sets of the selected channel', () => {
@@ -78,25 +82,35 @@ describe('trust anchors per channel', () => {
     }
   });
 
-  it('holds a composite object key and a hash-based succession key for every beta anchor', () => {
-    for (const anchor of ['server', 'multihopRoot'] as const) {
-      const current = anchorKeysFor('beta', anchor)
-        .filter((key) => key.status === 'current')
-        .map((key) => `${key.purpose} ${key.suite}`);
-      expect(current).toEqual(['objects ANCHOR', 'succession_only OPERATOR_HASH_ANCHOR']);
-      expect(
-        anchorKeysFor('beta', anchor)
-          .filter((key) => key.status === 'legacy')
-          .map((key) => key.suite),
-      ).toEqual(['FROZEN_FORMATS']);
+  it('holds a composite object key and a hash-based succession key for every anchor', () => {
+    for (const channel of ['prod', 'beta'] as const) {
+      for (const anchor of ['server', 'multihopRoot'] as const) {
+        const current = anchorKeysFor(channel, anchor)
+          .filter((key) => key.status === 'current')
+          .map((key) => `${key.purpose} ${key.suite}`);
+        expect(current).toEqual(['objects ANCHOR', 'succession_only OPERATOR_HASH_ANCHOR']);
+        expect(
+          anchorKeysFor(channel, anchor)
+            .filter((key) => key.status === 'legacy')
+            .map((key) => key.suite),
+        ).toEqual(['FROZEN_FORMATS']);
+      }
     }
-    expect(ANCHOR_KEY_ROWS_BY_CHANNEL.prod).toEqual({ server: [], multihopRoot: [] });
+    expect(ANCHOR_KEY_ROWS_BY_CHANNEL.prod.server).not.toEqual(
+      ANCHOR_KEY_ROWS_BY_CHANNEL.beta.server,
+    );
   });
 
-  it('refuses to name keys for a channel the contract has not provisioned', () => {
-    expect(() => serverPubkeysFor('prod')).toThrow(UnprovisionedAnchorError);
-    expect(() => multihopRootPubkeysFor('prod')).toThrow(/prod multi-hop root/);
-    expect(serverPubkeysFor('beta')).toBe(SERVER_PUBKEYS_HEX_BY_CHANNEL.beta);
-    expect(multihopRootPubkeysFor('beta')).toBe(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta);
+  it('names the keys of each channel the contract provisions', () => {
+    for (const channel of ['prod', 'beta'] as const) {
+      expect(serverPubkeysFor(channel)).toBe(SERVER_PUBKEYS_HEX_BY_CHANNEL[channel]);
+      expect(multihopRootPubkeysFor(channel)).toBe(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL[channel]);
+    }
+  });
+
+  it('names the channel and the anchor in an unprovisioned refusal', () => {
+    const refusal = new UnprovisionedAnchorError('prod', 'multi-hop root');
+    expect(refusal.message).toBe('the prod multi-hop root is not provisioned');
+    expect(refusal.name).toBe('UnprovisionedAnchorError');
   });
 });

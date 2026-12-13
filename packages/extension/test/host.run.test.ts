@@ -6,7 +6,6 @@ import {
   type HttpTransport,
   MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL,
   SERVER_PUBKEYS_HEX_BY_CHANNEL,
-  UnprovisionedAnchorError,
   WarrenApiClient,
   WarrenEnvelopeError,
   parseDeviceIdentity,
@@ -165,8 +164,9 @@ describe('the Node host server pin', () => {
     expect(resolveServerPins({}, 'beta')).toEqual([...SERVER_PUBKEYS_HEX_BY_CHANNEL.beta]);
   });
 
-  it('refuses a channel with no key to pin rather than borrow another', () => {
-    expect(() => resolveServerPins({}, 'prod')).toThrow(UnprovisionedAnchorError);
+  it('pins each channel its own keys rather than borrow another', () => {
+    expect(resolveServerPins({}, 'prod')).toEqual([...SERVER_PUBKEYS_HEX_BY_CHANNEL.prod]);
+    expect(resolveServerPins({}, 'prod')).not.toEqual(resolveServerPins({}, 'beta'));
   });
 
   it('keeps a configured pin', () => {

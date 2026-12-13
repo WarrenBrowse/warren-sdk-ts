@@ -197,10 +197,13 @@ describe('ProxyTunnel trust anchors and pin policy', () => {
     return { native: native as NativeProxyOptions | null, pin };
   }
 
-  it('refuses a tunnel whose channel has no root to pin, unless roots are named or any allowed', () => {
-    expect(() => handed({ channel: 'prod' })).toThrow(/prod multi-hop root is not provisioned/);
-    expect(handed({ channel: 'prod', multihopRootPinHex: 'bb'.repeat(32) }).native).toBeTruthy();
-    expect(handed({ channel: 'prod', allowAnyMultihopRoot: true }).native).toBeTruthy();
+  it('pins the prod directory root on a prod tunnel, never the beta one', () => {
+    expect(handed({ channel: 'prod' }).native?.multihopRootPinsHex).toEqual([
+      ...MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.prod,
+    ]);
+    expect(MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.prod).not.toEqual(
+      MULTIHOP_ROOT_PUBKEYS_HEX_BY_CHANNEL.beta,
+    );
   });
 
   it('pins the channel directory root unless the caller names roots or allows any', () => {

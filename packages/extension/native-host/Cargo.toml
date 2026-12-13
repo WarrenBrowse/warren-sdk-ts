@@ -32,7 +32,7 @@ bench = []
 # the Node host carry one engine. Local builds and CI resolve it from a
 # checkout through the gitignored override described in
 # packages/extension/README.md ("Building the helper").
-warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "fc5beb01d78e54705f25b43910ce3da6a0e9e0b5" }
+warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "02d977877c9a9516383b0611f8527af7952c9bbd" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -54,8 +54,8 @@ ed25519-dalek = "2"
 # Sign the `/v3` documents and the succession statements the anchor tests
 # serve, at the revs the pinned warren-sdk-rs names (the [patch] below
 # resolves them from the sibling checkouts).
-warren-contract = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "120b823a6c66f800436737cb079338440294239c" }
-warren-discovery-core = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "120b823a6c66f800436737cb079338440294239c" }
+warren-contract = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "1278841dc1ad4e98c5015e7bf9896352ea080a04" }
+warren-discovery-core = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "1278841dc1ad4e98c5015e7bf9896352ea080a04" }
 warrenguard-suite = { git = "https://github.com/WarrenBrowse/warrenguard.git", rev = "b5bf5ece3c43d69c4f688a208ad336b9bf1496a7" }
 
 [lints.rust]
