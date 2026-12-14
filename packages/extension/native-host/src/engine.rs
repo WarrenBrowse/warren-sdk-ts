@@ -2292,6 +2292,7 @@ mod v3_state {
             signed_at,
             expires_at,
             evicted: Vec::new(),
+            seal_rotations: Vec::new(),
         };
         serde_json::to_string(&sign_relay_list_v3(&list, &[signer]).unwrap()).unwrap()
     }
