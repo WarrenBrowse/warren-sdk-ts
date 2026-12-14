@@ -3200,6 +3200,7 @@ dependencies = [
  "thiserror",
  "warren-discovery-core",
  "warren-identity",
+ "warrenguard-wire",
 ]
 
 [[package]]

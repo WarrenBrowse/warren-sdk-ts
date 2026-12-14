@@ -2291,6 +2291,7 @@ mod v3_state {
             generation: 7,
             signed_at,
             expires_at,
+            evicted: Vec::new(),
         };
         serde_json::to_string(&sign_relay_list_v3(&list, &[signer]).unwrap()).unwrap()
     }
