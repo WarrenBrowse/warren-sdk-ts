@@ -110,6 +110,17 @@ export function verifyRelayListV3(raw: string, trust: EnvelopeTrust): VerifiedRe
     evictedKeysHex: optionalList(body.evicted, 'evicted').map((id, index) =>
       endpointIdHexOf(text(id, `evicted[${index}]`)),
     ),
+    sealRotations: optionalList(body.seal_rotations, 'seal_rotations').flatMap(
+      (statement, index) => {
+        const hex = text(statement, `seal_rotations[${index}]`);
+        try {
+          return [hexToBytes(hex)];
+        } catch {
+          // The contract drops a statement that is not hex and keeps the list.
+          return [];
+        }
+      },
+    ),
   };
 }
 

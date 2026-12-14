@@ -448,7 +448,9 @@ function hostOf(endpoint: string): string {
  *
  * The seal is post-quantum, to the exit's `exitMlkem768PubkeyHex`. The
  * directory verifier surfaces that key only when the operational signature
- * covers it, so a stripped or classically signed key leaves it absent.
+ * covers it, so a stripped or classically signed key leaves it absent. Pass
+ * the exit through `applySealRotations` with the `/v3` relay list's
+ * statements first, so the session seals to the keys the exit holds now.
  *
  * @throws {WarrenEdgeError} `no_edge_pin` if the exit advertises no edge cert
  * (`edgeCertSha256` absent): refuses rather than dial an unpinned URL.

@@ -48,6 +48,11 @@ export interface VerifiedRelayList {
   /** The exits the signed `/v3` list names as evicted (64-char lowercase
    * hex); absent from a `/v1` or `/v2` list. */
   readonly evictedKeysHex?: readonly string[];
+  /** The seal rotation statements the exits signed with their node keys,
+   * carried by the signed `/v3` list and verified by none of its signatures:
+   * apply them with `applySealRotations` against the verified directory.
+   * Absent from a `/v1` or `/v2` list. */
+  readonly sealRotations?: readonly Uint8Array[];
 }
 
 /** Returns whether the list is expired at the given wall-clock time. */

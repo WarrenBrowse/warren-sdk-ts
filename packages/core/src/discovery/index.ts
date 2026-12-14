@@ -70,6 +70,21 @@ export {
   type VerifiedExit,
 } from './multihop.js';
 export {
+  SEAL_ROTATION_CLOCK_SKEW_SECS,
+  SEAL_ROTATION_CONTEXT,
+  SEAL_ROTATION_MAX_WINDOW_SECS,
+  SEAL_ROTATION_PERIOD_SECS,
+  WarrenSealRotationError,
+  applySealRotation,
+  applySealRotations,
+  decodeSealRotation,
+  encodeSealRotation,
+  sealRotationSigningPayload,
+  type SealRotationStatement,
+  type SignedSealRotation,
+  type WarrenSealRotationErrorCode,
+} from './seal-rotation.js';
+export {
   acceptSignedRelayList,
   acceptMultihopDirectory,
   InMemoryGenerationStore,

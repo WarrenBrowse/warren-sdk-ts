@@ -76,7 +76,8 @@ export interface VerifiedExit {
   /** Lowercase hex of the exit's ML-KEM-768 recipient key (the X-Wing hybrid
    * seal half), present ONLY when the PQ operational signature bound it. A key
    * a classical signature merely transported is never surfaced: it would be
-   * downgrade-forgeable PQ material. */
+   * downgrade-forgeable PQ material. `applySealRotations` replaces it, and
+   * {@link exitX25519PubkeyHex}, only with keys the exit's node key certifies. */
   readonly exitMlkem768PubkeyHex?: string;
 }
 

@@ -68,6 +68,29 @@ describe('relay list /v3', () => {
     expect(list.evictedKeysHex).toEqual([evicted]);
   });
 
+  it('carries the seal rotation statements as bytes, a non-hex one dropped', () => {
+    const body = JSON.stringify({
+      ...(relaysBody as object),
+      seal_rotations: ['0a0b', 'not hex', 'FF'],
+    });
+
+    const list = verifyRelayListV3(
+      envelope(ENVELOPE_SCHEMAS.relayListV3, body, [server]),
+      serverTrust,
+    );
+
+    expect(list.sealRotations?.map((s) => bytesToHex(s))).toEqual(['0a0b', 'ff']);
+  });
+
+  it('reads a list an older API signed without seal rotations as carrying none', () => {
+    const list = verifyRelayListV3(
+      envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]),
+      serverTrust,
+    );
+
+    expect(list.sealRotations).toEqual([]);
+  });
+
   it('refuses a list naming an evicted exit by a malformed id', () => {
     const body = JSON.stringify({ ...(relaysBody as object), evicted: ['not-an-id'] });
 
