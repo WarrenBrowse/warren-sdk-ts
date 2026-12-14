@@ -82,9 +82,10 @@ function mostFleetFresh(listings: Iterable<Listing>): boolean {
 /** The judge of one list over one directory, at one age. */
 export class ListJudge {
   private readonly listings: Map<string, Listing>;
-  private readonly staleBelieved: boolean;
-  private readonly mostFleetFresh: boolean;
+  private staleBelieved: boolean;
+  private mostFleetFresh: boolean;
   private readonly listWithdraws: boolean;
+  private readonly listYoung: boolean;
 
   /**
    * @param directoryKeys the hex Ed25519 keys of the nodes the signed directory
@@ -108,9 +109,23 @@ export class ListJudge {
       const marks = listed.get(k);
       this.listings.set(k, marks === undefined ? { kind: 'absent' } : { kind: 'listed', marks });
     }
+    this.listYoung = listAgeSecs < STALE_MARK_MAX_AGE_SECS;
     this.mostFleetFresh = mostFleetFresh(this.listings.values());
-    this.staleBelieved = listAgeSecs < STALE_MARK_MAX_AGE_SECS && this.mostFleetFresh;
+    this.staleBelieved = this.listYoung && this.mostFleetFresh;
     this.listWithdraws = !listExpired;
+  }
+
+  /**
+   * This judge with the exits the signed list names as evicted (hex keys,
+   * any case) withdrawn in every shape of the list, the stall shape and a
+   * list past its expiry included, and left out of the fleet the fresh share
+   * is counted over. Returns `this`.
+   */
+  withEvicted(evictedKeysHex: Iterable<string>): this {
+    for (const key of evictedKeysHex) this.listings.delete(key.toLowerCase());
+    this.mostFleetFresh = mostFleetFresh(this.listings.values());
+    this.staleBelieved = this.listYoung && this.mostFleetFresh;
+    return this;
   }
 
   /** What a selection may do with the node of `keyHex`. A key the directory
@@ -151,5 +166,5 @@ export function judgeRelayList(
     ),
     listAgeSecs,
     isExpired(list, nowSecs),
-  );
+  ).withEvicted(list.evictedKeysHex ?? []);
 }

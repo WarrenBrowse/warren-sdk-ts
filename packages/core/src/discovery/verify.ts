@@ -185,17 +185,20 @@ function validateNode(raw: unknown, index: number, lenient = false): CanonicalNo
   };
 }
 
+/** The lowercase hex key of a node id written in hex or as an address.
+ * @throws {WarrenDiscoveryError} `invalid_node_id` for anything else. */
+export function endpointIdHexOf(id: string): string {
+  if (HEX64.test(id)) return id.toLowerCase();
+  try {
+    return bytesToHex(decodeAddress(id));
+  } catch (cause) {
+    return fail('invalid_node_id', 'node id is neither hex nor a valid address', cause);
+  }
+}
+
 /** Resolves a node into a dialable {@link Relay}, validating ids, addresses and families. */
 function resolveRelay(node: CanonicalNode): Relay {
-  const endpointIdHex = HEX64.test(node.id)
-    ? node.id.toLowerCase()
-    : ((): string => {
-        try {
-          return bytesToHex(decodeAddress(node.id));
-        } catch (cause) {
-          return fail('invalid_node_id', 'node id is neither hex nor a valid address', cause);
-        }
-      })();
+  const endpointIdHex = endpointIdHexOf(node.id);
 
   if (!HEX32.test(node.exit_id)) {
     fail('invalid_node_id', 'exit id is not 32-char hex');

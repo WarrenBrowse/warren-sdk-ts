@@ -56,6 +56,28 @@ describe('relay list /v3', () => {
     expect(list.relays.length).toBeGreaterThan(0);
   });
 
+  it('carries the exits the list names as evicted, as hex keys', () => {
+    const evicted = '22'.repeat(32);
+    const body = JSON.stringify({ ...(relaysBody as object), evicted: [evicted] });
+
+    const list = verifyRelayListV3(
+      envelope(ENVELOPE_SCHEMAS.relayListV3, body, [server]),
+      serverTrust,
+    );
+
+    expect(list.evictedKeysHex).toEqual([evicted]);
+  });
+
+  it('refuses a list naming an evicted exit by a malformed id', () => {
+    const body = JSON.stringify({ ...(relaysBody as object), evicted: ['not-an-id'] });
+
+    expect(
+      codeOf(() =>
+        verifyRelayListV3(envelope(ENVELOPE_SCHEMAS.relayListV3, body, [server]), serverTrust),
+      ),
+    ).toBe('invalid_node_id');
+  });
+
   it('refuses a body changed after signing', () => {
     const signed = JSON.parse(envelope(ENVELOPE_SCHEMAS.relayListV3, listBody, [server]));
     signed.body = signed.body.replace('"generation":42', '"generation":43');

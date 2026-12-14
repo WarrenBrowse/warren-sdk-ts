@@ -10,9 +10,9 @@ import {
 } from '../src/index.js';
 
 // The shared golden vector of warren-contract's ListJudge
-// (`warren-vectors/list_judge_v1.json`), replayed on the TypeScript port: the
-// verdict for every key of every case, and what each verdict lets a selection
-// do. The file's `list_version_cases` (ListVersion ordering) are not replayed:
+// (`warren-vectors/list_judge_v2.json`, the v1 cases plus the exits a signed
+// list names as evicted), replayed on the TypeScript port: the verdict for
+// every key of every case, and what each verdict lets a selection do. The file's `list_version_cases` (ListVersion ordering) are not replayed:
 // no TypeScript consumer replaces a list it holds by version; each read is
 // judged on its own, behind a generation floor that refuses an older
 // generation (`acceptSignedRelayList` with a `generationStore`).
@@ -31,6 +31,8 @@ interface JudgeCase {
   list_age_secs: number | null;
   list_expired: boolean;
   expect: { key_hex: string; candidacy: Candidacy }[];
+  /** The exits the signed list names as evicted. */
+  evicted_keys_hex?: string[];
   /** `upper`: hand the list's keys to the port upper-case. */
   spell_list_keys?: 'lower' | 'upper';
 }
@@ -44,14 +46,14 @@ interface JudgeFile {
 
 const file: JudgeFile = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL('../../../vectors/list_judge_v1.json', import.meta.url)),
+    fileURLToPath(new URL('../../../vectors/list_judge_v2.json', import.meta.url)),
     'utf8',
   ),
 );
 
-describe('list_judge_v1.json', () => {
+describe('list_judge_v2.json', () => {
   it('is the schema and the stale window this port implements', () => {
-    expect(file.schema).toBe('list_judge/v1');
+    expect(file.schema).toBe('list_judge/v2');
     expect(file.stale_mark_max_age_secs).toBe(STALE_MARK_MAX_AGE_SECS);
   });
 
@@ -74,7 +76,7 @@ describe('list_judge_v1.json', () => {
       ),
       c.list_age_secs ?? Number.POSITIVE_INFINITY,
       c.list_expired,
-    );
+    ).withEvicted(c.evicted_keys_hex ?? []);
     for (const asked of c.expect) {
       expect(judge.candidacy(asked.key_hex), asked.key_hex.slice(0, 2)).toBe(asked.candidacy);
     }

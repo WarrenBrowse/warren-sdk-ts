@@ -45,6 +45,9 @@ export interface VerifiedRelayList {
   readonly relays: readonly Relay[];
   /** The verified list signer (64-char lowercase hex), for TOFU pinning. */
   readonly serverPubkeyHex: string;
+  /** The exits the signed `/v3` list names as evicted (64-char lowercase
+   * hex); absent from a `/v1` or `/v2` list. */
+  readonly evictedKeysHex?: readonly string[];
 }
 
 /** Returns whether the list is expired at the given wall-clock time. */

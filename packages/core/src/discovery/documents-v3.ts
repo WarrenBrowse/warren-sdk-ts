@@ -17,7 +17,7 @@ import {
   vouchedExitsOf,
 } from './multihop.js';
 import type { VerifiedRelayList } from './relay.js';
-import { resolveVerifiedNode } from './verify.js';
+import { endpointIdHexOf, resolveVerifiedNode } from './verify.js';
 
 /**
  * The server-signed documents of the `/v3` routes, warren-contract
@@ -107,6 +107,9 @@ export function verifyRelayListV3(raw: string, trust: EnvelopeTrust): VerifiedRe
     expiresAt,
     relays: nodes.map(resolveVerifiedNode),
     serverPubkeyHex: firstKeyId(envelope.signatures),
+    evictedKeysHex: optionalList(body.evicted, 'evicted').map((id, index) =>
+      endpointIdHexOf(text(id, `evicted[${index}]`)),
+    ),
   };
 }
 

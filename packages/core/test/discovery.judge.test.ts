@@ -332,6 +332,19 @@ describe('judgeRelayList', () => {
     expect(held.candidacy(key(3))).toBe<Candidacy>('withdrawn');
   });
 
+  it('withdraws an exit the signed list names as evicted, past its expiry too', () => {
+    const list = {
+      relays: [relay(1, true), relay(2, true)],
+      expiresAt: 2_000,
+      evictedKeysHex: [key(2)],
+    } as unknown as VerifiedRelayList;
+
+    const held = judgeRelayList([exit(1), exit(2)], list, 0, 2_000);
+
+    expect(held.candidacy(key(2))).toBe<Candidacy>('withdrawn');
+    expect(held.candidacy(key(1))).toBe<Candidacy>('candidate');
+  });
+
   it('withdraws nothing a list past its expiry carries', () => {
     const list = {
       relays: [relay(1, true), relay(2, false)],
