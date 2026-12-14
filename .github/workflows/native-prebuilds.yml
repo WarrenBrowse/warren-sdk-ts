@@ -70,7 +70,7 @@ jobs:
         run: |
           rm -rf .git sdk-ts engine warren-sdk-rs warrenguard warren-contract 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/setup-pnpm" 2>/dev/null || true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: sdk-ts
       - name: Engine revs from the pin
@@ -81,7 +81,7 @@ jobs:
           rev="$(sed -n -E 's/^warren-sdk = \{ git = "https:\/\/github.com\/WarrenBrowse\/warren-sdk-rs.git", rev = "([0-9a-f]{40})" \}$/\1/p' sdk-ts/packages/node/native/warren-napi/Cargo.toml)"
           test -n "$rev" || { echo "::error::no warren-sdk rev pin in warren-napi/Cargo.toml"; exit 1; }
           echo "sdk=$rev" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: WarrenBrowse/warren-sdk-rs
           ref: ${{ steps.pin.outputs.sdk }}
@@ -94,13 +94,13 @@ jobs:
           set -euo pipefail
           echo "warrenguard=$(tr -d '[:space:]' < warren-sdk-rs/.warrenguard-version)" >> "$GITHUB_OUTPUT"
           echo "contract=$(tr -d '[:space:]' < warren-sdk-rs/.warren-contract-version)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: WarrenBrowse/warrenguard
           ref: ${{ steps.siblings.outputs.warrenguard }}
           token: ${{ secrets.ENGINE_TOKEN }}
           path: warrenguard
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: WarrenBrowse/warren-contract
           ref: ${{ steps.siblings.outputs.contract }}
@@ -117,11 +117,11 @@ jobs:
           printf '%s\n' '[patch."https://github.com/WarrenBrowse/warren-sdk-rs.git"]' \
             'warren-sdk = { path = "../../../../../warren-sdk-rs/crates/warren-sdk" }' \
             > sdk-ts/packages/node/native/warren-napi/.cargo/config.toml
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: sdk-ts/package.json
           dest: ${{ runner.temp }}/setup-pnpm
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       # The toolchain is the repo's rust-toolchain.toml (the engine's floor,
@@ -131,7 +131,7 @@ jobs:
       # it would move every other job's toolchain; the script installs the
       # file's toolchain and exports it to every later step instead
       # (scripts/ci/rust_toolchain.sh).
-      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: dtolnay/rust-toolchain@62b06d8e4ae0728df1020d4e7e75e9a881fca394 # 1.91.0
         if: runner.os != 'macOS'
         with:
           targets: ${{ matrix.target }}
@@ -212,7 +212,7 @@ jobs:
     steps:
       - name: Allow long paths
         run: git config --system core.longpaths true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Toolchains and engine siblings
@@ -221,7 +221,7 @@ jobs:
         run: bash scripts/ci/codemagic/watchdog.sh bash scripts/ci/codemagic/napi-windows.sh build
       - name: Verify the addon against the build's checksum list
         run: cd cm-out && sha256sum -c codemagic.sha256
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: inputs.publish
         with:
           node-version: 20

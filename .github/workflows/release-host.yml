@@ -64,7 +64,7 @@ jobs:
       publish: ${{ steps.resolve.outputs.publish }}
       release_id: ${{ steps.draft.outputs.id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - id: resolve
@@ -124,7 +124,7 @@ jobs:
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
           echo "building warren-host $version for the $channel channel (publish=$publish)"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: steps.resolve.outputs.publish == 'true'
         with:
           node-version: 20
@@ -173,7 +173,7 @@ jobs:
       - name: Reset stale workspace
         shell: bash
         run: rm -rf .git sdk-ts warren-sdk-rs warrenguard warren-contract out 2>/dev/null || true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: sdk-ts
           # cargo runs every dependency's build script in this job: no token
@@ -187,7 +187,7 @@ jobs:
       # other job's toolchain. The script installs the repo's
       # rust-toolchain.toml toolchain and exports it to every later step
       # (scripts/ci/rust_toolchain.sh).
-      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: dtolnay/rust-toolchain@62b06d8e4ae0728df1020d4e7e75e9a881fca394 # 1.91.0
         if: runner.os != 'macOS'
         with:
           targets: ${{ matrix.extra_target && format('{0},{1}', matrix.target, matrix.extra_target) || matrix.target }}
@@ -289,7 +289,7 @@ jobs:
             linux-aarch64) cp "$main" "$out/warren-host-linux-aarch64" ;;
           esac
           ls -l "$out"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: needs.resolve.outputs.publish == 'true'
         with:
           node-version: 20
@@ -324,7 +324,7 @@ jobs:
     steps:
       - name: Allow long paths
         run: git config --system core.longpaths true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # cargo runs every dependency's build script in this job: no token
           # stays in a git config. GH_TOKEN reaches the upload step alone.
@@ -335,7 +335,7 @@ jobs:
         run: bash scripts/ci/codemagic/watchdog.sh bash scripts/ci/codemagic/host-windows.sh build
       - name: Verify the installer against the build's checksum list
         run: cd cm-out && sha256sum -c codemagic.sha256
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: needs.resolve.outputs.publish == 'true'
         with:
           node-version: 20
@@ -354,8 +354,8 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       - name: Installers with the tag written in

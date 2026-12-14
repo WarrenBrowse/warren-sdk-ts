@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: sdk-ts
           persist-credentials: false
@@ -44,8 +44,8 @@ jobs:
       - uses: ./sdk-ts/.github/actions/engine-siblings
         with:
           token: ${{ secrets.ENGINE_TOKEN }}
-      - uses: dtolnay/rust-toolchain@1.91.0
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@62b06d8e4ae0728df1020d4e7e75e9a881fca394 # 1.91.0
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-audit
       - name: Install osv-scanner

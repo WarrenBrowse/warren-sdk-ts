@@ -31,7 +31,7 @@ runs:
         # same warren-sdk-rs commit.
         test "$rev" = "$napi" || { echo "::error::native-host pins $rev but warren-napi pins $napi"; exit 1; }
         echo "sdk=$rev" >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         repository: WarrenBrowse/warren-sdk-rs
         ref: ${{ steps.pin.outputs.sdk }}
@@ -47,14 +47,14 @@ runs:
         set -euo pipefail
         echo "warrenguard=$(tr -d '[:space:]' < warren-sdk-rs/.warrenguard-version)" >> "$GITHUB_OUTPUT"
         echo "contract=$(tr -d '[:space:]' < warren-sdk-rs/.warren-contract-version)" >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         repository: WarrenBrowse/warrenguard
         ref: ${{ steps.siblings.outputs.warrenguard }}
         token: ${{ inputs.token }}
         path: warrenguard
         persist-credentials: false
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         repository: WarrenBrowse/warren-contract
         ref: ${{ steps.siblings.outputs.contract }}
