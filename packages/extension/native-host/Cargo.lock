@@ -3510,7 +3510,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-natpmp-server"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=df56f77bb2b5de9d49c2e8eb0c7c2e2f82eb16bb#df56f77bb2b5de9d49c2e8eb0c7c2e2f82eb16bb"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=b45b6ae1b2c43858dd05a336a770ae65666b5f40#b45b6ae1b2c43858dd05a336a770ae65666b5f40"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3586,7 +3586,7 @@ dependencies = [
 [[package]]
 name = "warrenguard-systool"
 version = "0.1.0"
-source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=df56f77bb2b5de9d49c2e8eb0c7c2e2f82eb16bb#df56f77bb2b5de9d49c2e8eb0c7c2e2f82eb16bb"
+source = "git+https://github.com/WarrenBrowse/warrenguard.git?rev=b45b6ae1b2c43858dd05a336a770ae65666b5f40#b45b6ae1b2c43858dd05a336a770ae65666b5f40"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",

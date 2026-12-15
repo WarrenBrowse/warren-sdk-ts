@@ -17,7 +17,7 @@ hex = "0.4"
 # warren-sdk. Cargo.lock is not tracked here, so this rev is the whole pin. To
 # build against a working copy of warren-sdk-rs instead, use the gitignored
 # override described in ../README.md.
-warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "08b798b2b5c723a9d52605a04d6f8b42178658e2" }
+warren-sdk = { git = "https://github.com/WarrenBrowse/warren-sdk-rs.git", rev = "1de6956e328d2dc62c4ec45b3dcf90367addcf02" }
 
 [dev-dependencies]
 # The SDK's fake exits, which record every setup request they read, from the
@@ -31,7 +31,7 @@ tempfile = "3"
 # resolves them from the sibling checkouts).
 warren-contract = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "36ed8e41a5bc2552d31bff39a675171675e781ad" }
 warren-discovery-core = { git = "https://github.com/WarrenBrowse/warren-contract.git", rev = "36ed8e41a5bc2552d31bff39a675171675e781ad" }
-warrenguard-suite = { git = "https://github.com/WarrenBrowse/warrenguard.git", rev = "df56f77bb2b5de9d49c2e8eb0c7c2e2f82eb16bb" }
+warrenguard-suite = { git = "https://github.com/WarrenBrowse/warrenguard.git", rev = "b45b6ae1b2c43858dd05a336a770ae65666b5f40" }
 serde_json = "1"
 
 [build-dependencies]
