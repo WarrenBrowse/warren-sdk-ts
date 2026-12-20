@@ -12,16 +12,23 @@
 # already has a green CI run. workflow_dispatch builds every lane without
 # publishing anything (a dry run).
 #
-# Assets: warren-host-macos-universal, Warren-Helper.pkg (unsigned: no
-# Developer ID exists), warren-host-linux-x86_64 and warren-host-linux-aarch64
-# (static musl), Warren-Helper-Setup.exe (the Windows binary itself, which
-# installs itself on a double-click; static CRT), install.sh and install.ps1
-# with the tag written in, and SHA256SUMS over all of them.
+# Assets: warren-host-macos-universal, Warren-Helper.pkg,
+# warren-host-linux-x86_64 and warren-host-linux-aarch64 (static musl),
+# Warren-Helper-Setup.exe (the Windows binary itself, which installs itself on
+# a double-click; static CRT), install.sh and install.ps1 with the tag written
+# in, and SHA256SUMS over all of them.
 #
-# They travel as release assets, never Actions artifacts: the org artifact
-# quota is exhausted. The release is created as a draft, each lane uploads to
-# it, and the last job checksums what was uploaded and publishes, so nobody
-# downloads a half-populated release.
+# They travel as release assets, never Actions artifacts. The release is
+# created as a draft and each lane uploads to it, logging the checksum of
+# every file. The last job hands the draft to warren-app's sign-release.yml
+# (scripts/ci/sign-release.sh), which signs the binary and the package with
+# the Developer ID of WARRENBROWSE SRL and notarizes them, signs a production
+# Warren-Helper-Setup.exe with the Certum certificate, refuses anything
+# unsigned, writes SHA256SUMS and publishes: nobody downloads a half-populated
+# or unsigned release. The signing secrets live in warren-app alone.
+#
+# Required secret: WARREN_SIGNING_DISPATCH_TOKEN, actions:write on
+# WarrenBrowse/warren-app.
 
 name: release-host
 
@@ -346,8 +353,8 @@ jobs:
           RELEASE_ID: ${{ needs.resolve.outputs.release_id }}
         run: node scripts/release-host.mjs upload "$RELEASE_ID" cm-out/Warren-Helper-Setup.exe
 
-  publish:
-    name: Installers, checksums and publish
+  installers:
+    name: Installers
     needs: [resolve, build, build-windows]
     if: needs.resolve.outputs.publish == 'true'
     # The native pool: bulk transfers from the container pools crawl.
@@ -365,10 +372,12 @@ jobs:
           mkdir -p out
           for f in install.sh install.ps1; do
             sed "s/__WARREN_HOST_TAG__/${GITHUB_REF_NAME}/g" "packages/extension/native-host/installers/$f" > "out/$f"
-            ! grep -q __WARREN_HOST_TAG__ "out/$f"
+            if grep -q __WARREN_HOST_TAG__ "out/$f"; then
+              echo "::error::out/$f still carries the tag placeholder"; exit 1
+            fi
           done
           sh -n out/install.sh
-      - name: Upload the installers, checksum everything, publish
+      - name: Upload the installers
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -377,7 +386,23 @@ jobs:
           set -euo pipefail
           node scripts/release-host.mjs upload "$RELEASE_ID" out/install.sh
           node scripts/release-host.mjs upload "$RELEASE_ID" out/install.ps1
-          node scripts/release-host.mjs finalize "$RELEASE_ID"
+
+  # A job of its own, after every upload: the signer reads the checksums the
+  # finished jobs of this run logged, and signs nothing else.
+  sign:
+    name: Sign, checksum and publish
+    needs: [resolve, build, build-windows, installers]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    # A production signing queues behind every other SimplySign login of
+    # every Warren release, an app build included.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Hand the draft to warren-app's signer and wait for it
+        env:
+          GH_TOKEN: ${{ secrets.WARREN_SIGNING_DISPATCH_TOKEN }}
+        run: bash scripts/ci/sign-release.sh warren-sdk-ts "$GITHUB_REF_NAME" "$GITHUB_RUN_ID"
       - name: Every asset downloads anonymously and matches SHA256SUMS
         shell: bash
         run: |

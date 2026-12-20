@@ -2,13 +2,14 @@
 // Node only, because the Windows runner has no gh CLI, and release assets
 // only, because the org's Actions artifact quota is exhausted.
 //
-// The release is created as a draft, every build lane uploads its assets to
-// it, and `finalize` checksums what was uploaded, adds SHA256SUMS and
-// publishes: nobody can download a half-populated release.
+// The release is created as a draft and every build lane uploads its assets
+// to it. warren-app's sign-release.yml then signs the macOS and Windows ones,
+// writes SHA256SUMS and publishes: nobody can download a half-populated or
+// unsigned release. It signs only an asset whose checksum a job of this run
+// logged, which is why `upload` prints one for every file.
 //
 //   node scripts/release-host.mjs draft <tag> <title> <prerelease: true|false>   -> prints the release id
 //   node scripts/release-host.mjs upload <release id> <file> [asset name]
-//   node scripts/release-host.mjs finalize <release id>
 //
 // Needs GH_TOKEN (or GITHUB_TOKEN) and GITHUB_REPOSITORY.
 
@@ -22,7 +23,7 @@ const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
 const [command, ...args] = process.argv.slice(2);
 if (!repo || !token || !command) {
   console.error(
-    'usage: GH_TOKEN=.. GITHUB_REPOSITORY=owner/repo node release-host.mjs <draft|upload|finalize> ...',
+    'usage: GH_TOKEN=.. GITHUB_REPOSITORY=owner/repo node release-host.mjs <draft|upload> ...',
   );
   process.exit(2);
 }
@@ -93,7 +94,9 @@ async function draft(tag, title, prerelease) {
         '```',
         `powershell -ExecutionPolicy Bypass -c "irm https://github.com/${repo}/releases/download/${tag}/install.ps1 | iex"`,
         '```',
-        'Or download `Warren-Helper-Setup.exe` (Windows) or `Warren-Helper.pkg` (macOS, unsigned: right click, Open) and open it.',
+        'Or download `Warren-Helper-Setup.exe` (Windows) or `Warren-Helper.pkg` (macOS) and open it.',
+        '',
+        'The macOS binary and package are signed with the Developer ID of WARRENBROWSE SRL and notarized by Apple; a production `Warren-Helper-Setup.exe` is signed by WARRENBROWSE S.R.L.',
         '',
         '`SHA256SUMS` covers every asset.',
       ].join('\n'),
@@ -111,43 +114,8 @@ async function upload(id, file, name = basename(file)) {
   const url = release.upload_url.replace(/\{.*\}$/, `?name=${encodeURIComponent(name)}`);
   await withRetry(`upload ${name}`, () => call('POST', url, data, 'application/octet-stream'));
   console.log(`uploaded ${name} (${data.length} bytes)`);
-}
-
-async function download(asset) {
-  // The API answers with a redirect to storage; fetch drops the token on the
-  // cross-origin hop.
-  const res = await fetch(`${api}/releases/assets/${asset.id}`, {
-    headers: { ...headers, Accept: 'application/octet-stream' },
-  });
-  if (!res.ok) throw new Error(`download ${asset.name} -> ${res.status}`);
-  return Buffer.from(await res.arrayBuffer());
-}
-
-async function finalize(id) {
-  const release = await call('GET', `${api}/releases/${id}`);
-  const assets = release.assets
-    .filter((a) => a.name !== 'SHA256SUMS')
-    .sort((a, b) => a.name.localeCompare(b.name));
-  if (assets.length === 0) throw new Error('the release has no assets');
-  let sums = '';
-  for (const asset of assets) {
-    const data = await withRetry(`download ${asset.name}`, () => download(asset));
-    if (data.length !== asset.size)
-      throw new Error(`${asset.name}: got ${data.length} bytes, expected ${asset.size}`);
-    sums += `${createHash('sha256').update(data).digest('hex')}  ${asset.name}\n`;
-  }
-  process.stdout.write(sums);
-  const existing = release.assets.find((a) => a.name === 'SHA256SUMS');
-  if (existing) await call('DELETE', `${api}/releases/assets/${existing.id}`);
-  const url = release.upload_url.replace(/\{.*\}$/, '?name=SHA256SUMS');
-  await withRetry('upload SHA256SUMS', () => call('POST', url, Buffer.from(sums), 'text/plain'));
-  const published = await call(
-    'PATCH',
-    `${api}/releases/${id}`,
-    JSON.stringify({ draft: false }),
-    'application/json',
-  );
-  console.log(`published ${published.html_url}`);
+  // The evidence sign-release.yml checks the draft against, as sha256sum prints it.
+  console.log(`${createHash('sha256').update(data).digest('hex')}  ${name}`);
 }
 
 switch (command) {
@@ -156,9 +124,6 @@ switch (command) {
     break;
   case 'upload':
     await upload(...args);
-    break;
-  case 'finalize':
-    await finalize(...args);
     break;
   default:
     console.error(`unknown command ${command}`);
