@@ -25,7 +25,8 @@ browser and Electron, with no dead weight. The datapath is reused as native code
   wallet seed (`key_derivation_v1`), the silent registration of its key set, the
   composite-signed login and the session tag per request (`account_keys_v1`,
   `auth_v2`), and the `/v2` device revocation check (`device_revocation_v2`),
-  replayed against the vectors and a fake API, not yet against a real one.
+  replayed against the vectors and a fake API; the registration and the login
+  also run against the beta API through the browser extension (2026-12-22).
 - **Datapath, Node** (`@warrenbrowse/sdk-node`): proxy mode via the napi-rs engine
   binding (`ProxyTunnel`: exit selection, failover, state events, DAITA, HTTP
   proxy, metrics, NAT-PMP port forwarding, persistent anti-rollback/TOFU via
@@ -55,17 +56,16 @@ warren-core's own conformance suite also replays.
 
 `pnpm build` + `pnpm lint` + `pnpm typecheck` + `pnpm test` + `pnpm coverage`,
 all green. CI runs the same on Linux and Windows (GitHub-hosted) and macOS
-(self-hosted) plus a coverage job. The native addon is built locally / at
-release, not in CI (the private engine uses sibling path deps a CI checkout cannot
-reproduce).
+(self-hosted) plus a coverage job, and lints and tests the Rust of the helper and
+of the native addon against the pinned engine. The addon's binaries come from the
+dispatched `native-prebuilds.yml`.
 
 ## Remaining (externally gated)
 
-- **Cross-platform prebuilt binaries + a git-tag engine pin** for publishing
-  `@warrenbrowse/sdk-node` with its native addon. Blocked on a cut engine tag and
-  CI access to the private engine repos (`warren-sdk-rs` + `warrenguard`), whose
-  sibling path deps prevent a clean CI/git-dep build. Release steps are documented
-  in [`packages/node/native/README.md`](./packages/node/native/README.md).
+- **The npm publication of `@warrenbrowse/sdk-node`** with its native addon. The
+  prebuilt binaries for linux-x64, darwin-arm64 and win32-x64 are assets of the
+  rolling `native-prebuilds` release; the package itself is not on npm. Release
+  steps: [`packages/node/native/README.md`](./packages/node/native/README.md).
 - **`@warrenbrowse/sdk-extension` real-browser validation**: DONE (2026-07-11).
   The full loop was run inside a real Chromium browser (Brave 149 / Chromium
   150): the example MV3 extension loaded, the native messaging host was
