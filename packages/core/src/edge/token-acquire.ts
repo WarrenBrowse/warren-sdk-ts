@@ -164,6 +164,87 @@ export async function mintEpoch(
   blindingKey: Uint8Array,
   deviceId?: DeviceId,
 ): Promise<Token[]> {
+  const batch = blindEpoch(directory, epoch, count, blindingKey);
+  const [response] = await requestEpochs(transport, [batch], deviceId);
+  return finishEpoch(batch, response);
+}
+
+/**
+ * The longest issue request sent, in bytes of its epochs' JSON: `warren-api`
+ * refuses a body over 16 KiB, and the device id takes its share of it.
+ */
+const MAX_EPOCHS_JSON_BYTES = 15_000;
+
+/** What one epoch of a request came back with: its tokens, or why not. */
+export type EpochMint = { epoch: number; tokens: Token[] } | { epoch: number; error: unknown };
+
+/**
+ * {@link mintEpoch} for several epochs at once, asking for as many of them per
+ * request as the API takes: the issuer judges each epoch of a request on its
+ * own, so a refusal of one leaves the others their tokens. Yields what each
+ * epoch came back with, request by request, in the order given. A request that
+ * failed whole yields the transport's error for each of its epochs, and the
+ * next requests still go.
+ */
+export async function* mintEpochs(
+  transport: TokenTransport,
+  directory: TokenIssuerDirectory,
+  epochs: readonly number[],
+  count: number,
+  blindingKey: Uint8Array,
+  deviceId?: DeviceId,
+): AsyncGenerator<EpochMint[]> {
+  let pending: EpochBatch[] = [];
+  let size = 0;
+  const send = async (batches: EpochBatch[]): Promise<EpochMint[]> => {
+    let responses: Awaited<ReturnType<typeof requestEpochs>>;
+    try {
+      responses = await requestEpochs(transport, batches, deviceId);
+    } catch (error) {
+      return batches.map(({ epoch }): EpochMint => ({ epoch, error }));
+    }
+    return batches.map((batch, i): EpochMint => {
+      try {
+        return { epoch: batch.epoch, tokens: finishEpoch(batch, responses[i]) };
+      } catch (error) {
+        return { epoch: batch.epoch, error };
+      }
+    });
+  };
+  for (const epoch of epochs) {
+    let batch: EpochBatch;
+    try {
+      batch = blindEpoch(directory, epoch, count, blindingKey);
+    } catch (error) {
+      yield [{ epoch, error }];
+      continue;
+    }
+    const bytes = JSON.stringify({ epoch, blinded: batch.blinded }).length + 1;
+    if (pending.length > 0 && size + bytes > MAX_EPOCHS_JSON_BYTES) {
+      yield await send(pending);
+      pending = [];
+      size = 0;
+    }
+    pending.push(batch);
+    size += bytes;
+  }
+  if (pending.length > 0) yield await send(pending);
+}
+
+/** One epoch's blinded batch, with what unblinds its answer. */
+interface EpochBatch {
+  epoch: number;
+  pk: IssuerPublicKey;
+  blinded: string[];
+  states: TokenClientState[];
+}
+
+function blindEpoch(
+  directory: TokenIssuerDirectory,
+  epoch: number,
+  count: number,
+  blindingKey: Uint8Array,
+): EpochBatch {
   const pk = issuerKeyForEpoch(directory, epoch);
   const wanted = Math.min(count, directory.quota_per_epoch);
   const challengeDigest = challengeDigestForEpoch(
@@ -172,21 +253,35 @@ export async function mintEpoch(
     BigInt(epoch),
   );
 
-  const blindedB64: string[] = [];
+  const blinded: string[] = [];
   const states: TokenClientState[] = [];
   for (let i = 0; i < wanted; i++) {
     const { blindedRequest, state } = blindToken(pk, challengeDigest, {
       random: deterministicTokenRandom(blindingKey, epoch, i),
     });
-    blindedB64.push(base64urlnopad.encode(blindedRequest));
+    blinded.push(base64urlnopad.encode(blindedRequest));
     states.push(state);
   }
+  return { epoch, pk, blinded, states };
+}
 
+/** Sends `batches` in one issue request; the answers, in the same order. */
+async function requestEpochs(
+  transport: TokenTransport,
+  batches: readonly EpochBatch[],
+  deviceId: DeviceId | undefined,
+): Promise<(TokenIssueResponse['epochs'][number] | undefined)[]> {
   const response = await transport.issue({
-    epochs: [{ epoch, blinded: blindedB64 }],
+    epochs: batches.map(({ epoch, blinded }) => ({ epoch, blinded })),
     ...(deviceId !== undefined ? { device_id: deviceId } : {}),
   });
-  const epochResult = response.epochs.find((e) => e.epoch === epoch);
+  return batches.map(({ epoch }) => response.epochs.find((e) => e.epoch === epoch));
+}
+
+function finishEpoch(
+  { epoch, pk, states }: EpochBatch,
+  epochResult: TokenIssueResponse['epochs'][number] | undefined,
+): Token[] {
   if (!epochResult || !epochResult.issued) {
     throw new WarrenEdgeError(
       'epoch_rejected',

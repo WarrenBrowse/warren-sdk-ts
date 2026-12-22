@@ -81,6 +81,10 @@ export function fakeTransport(cfg: {
    * batch takes the epoch, the same batch is served again, any other is
    * refused. Keyed epoch -> the batch that took it. */
   ledger?: Map<number, string>;
+  /** Collects every issue request, in the order they were sent. */
+  requests?: TokenIssueRequest[];
+  /** Awaited before a request is answered. */
+  gate?: (request: TokenIssueRequest) => Promise<void>;
 }): TokenTransport {
   const quota = cfg.quota ?? 2;
   const n = os2ip(hexToBytes(N_HEX));
@@ -105,36 +109,38 @@ export function fakeTransport(cfg: {
       return directory;
     },
     async issue(request: TokenIssueRequest): Promise<TokenIssueResponse> {
-      const ep = request.epochs[0]!;
-      const call = (cfg.counts.get(ep.epoch) ?? 0) + 1;
-      cfg.counts.set(ep.epoch, call);
-      const action = cfg.behavior ? cfg.behavior(ep.epoch, call) : 'sign';
-      if (action === 'throw') throw new Error('transient network failure');
-      if (action === 'clock_skew') {
-        throw new WarrenApiError('clock_skew', 'refused', { status: 401 });
-      }
-      if (action === 'unauthorized') {
-        throw new WarrenApiError('server', 'server returned status 401', { status: 401 });
-      }
-      if (action !== 'sign') {
-        return { epochs: [{ epoch: ep.epoch, issued: false, reject_reason: action }] };
-      }
-      if (cfg.ledger) {
-        const batch = ep.blinded.join('.');
-        const held = cfg.ledger.get(ep.epoch);
-        if (held === undefined) cfg.ledger.set(ep.epoch, batch);
-        else if (held !== batch) {
-          return {
-            epochs: [{ epoch: ep.epoch, issued: false, reject_reason: 'already_issued' }],
-          };
-        }
-      }
-      const blind_signatures = ep.blinded.map((b64) =>
-        base64urlnopad.encode(i2osp(modPow(os2ip(base64urlnopad.decode(b64)), d, n), 256)),
-      );
-      return {
-        epochs: [{ epoch: ep.epoch, issued: true, blind_signatures, token_key_id: KEY_ID }],
-      };
+      cfg.requests?.push(request);
+      await cfg.gate?.(request);
+      return { epochs: request.epochs.map(answer) };
     },
   };
+
+  /** One epoch's answer, judged on its own like the issuer judges it. */
+  function answer(ep: TokenIssueRequest['epochs'][number]): TokenIssueResponse['epochs'][number] {
+    const call = (cfg.counts.get(ep.epoch) ?? 0) + 1;
+    cfg.counts.set(ep.epoch, call);
+    const action = cfg.behavior ? cfg.behavior(ep.epoch, call) : 'sign';
+    if (action === 'throw') throw new Error('transient network failure');
+    if (action === 'clock_skew') {
+      throw new WarrenApiError('clock_skew', 'refused', { status: 401 });
+    }
+    if (action === 'unauthorized') {
+      throw new WarrenApiError('server', 'server returned status 401', { status: 401 });
+    }
+    if (action !== 'sign') {
+      return { epoch: ep.epoch, issued: false, reject_reason: action };
+    }
+    if (cfg.ledger) {
+      const batch = ep.blinded.join('.');
+      const held = cfg.ledger.get(ep.epoch);
+      if (held === undefined) cfg.ledger.set(ep.epoch, batch);
+      else if (held !== batch) {
+        return { epoch: ep.epoch, issued: false, reject_reason: 'already_issued' };
+      }
+    }
+    const blind_signatures = ep.blinded.map((b64) =>
+      base64urlnopad.encode(i2osp(modPow(os2ip(base64urlnopad.decode(b64)), d, n), 256)),
+    );
+    return { epoch: ep.epoch, issued: true, blind_signatures, token_key_id: KEY_ID };
+  }
 }

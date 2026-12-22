@@ -97,6 +97,14 @@ export type ExtensionVpnState =
  */
 export type HostDatapath = 'ready' | 'missing' | 'outdated';
 
+/** What a host says of itself at hello. A field it does not know is absent. */
+export interface HostReport {
+  datapath?: HostDatapath;
+  /** The helper's own release (`0.1.18`). `warren-host` names it since 0.1.18;
+   * the Node host, which is no release of the helper, never does. */
+  version?: string;
+}
+
 /** Exit selection carried by a connect request. */
 export interface ExtensionExitQuery {
   exitPubkeyHex?: string;
@@ -228,16 +236,14 @@ export interface ExtensionProxyAuth {
 
 /** Responses the host sends back, correlated by `id`. */
 export type HostResponse =
-  // The host is identity-less: it reports only the protocol version. The
+  // The host is identity-less: it reports its protocol and itself. The
   // account address is derived in the extension from its own vault.
-  | {
+  | ({
       id: number;
       ok: true;
       type: 'hello';
       protocol: number;
-      /** The native addon's state; absent from a host that predates the field. */
-      datapath?: HostDatapath;
-    }
+    } & HostReport)
   | {
       id: number;
       ok: true;

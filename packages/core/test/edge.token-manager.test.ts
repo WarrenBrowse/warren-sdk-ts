@@ -1,6 +1,6 @@
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { base64urlnopad } from '@scure/base';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BLINDING_PURPOSE_BROWSER_PROXY,
   BLINDING_PURPOSE_SESSION,
@@ -89,6 +89,183 @@ describe('TokenManager mint timing (decorrelated from redemption)', () => {
     await mgr.refresh(NOW);
     expect(mgr.epochAt(NOW)).toBe(EPOCH);
     expect(mgr.epochAt(NOW + EPOCH_SECS)).toBe(EPOCH + 1);
+  });
+});
+
+describe('TokenManager refresh cost', () => {
+  const run = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
+
+  it('announces the current epoch while the later ones are still being minted', async () => {
+    let release = () => {};
+    const later = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A connect may read the batch through a manager of its own over the same
+    // persistence, so the announced epoch must be there already.
+    const persistence = new InMemoryTokenPersistence();
+    const transport = fakeTransport({
+      epochs: [EPOCH + 1, EPOCH],
+      counts: new Map(),
+      gate: async (request) => {
+        if (request.epochs.some((e) => e.epoch !== EPOCH)) await later;
+      },
+    });
+    const mgr = new TokenManager(transport, persistence, SESSION_KEY);
+    const stockWhenAnnounced: number[] = [];
+    let ended = false;
+
+    const announced = new Promise<void>((resolve) => {
+      void mgr
+        .refresh(NOW, {
+          onCurrentSettled: () => {
+            stockWhenAnnounced.push(new TokenManager(transport, persistence).available(EPOCH));
+            resolve();
+          },
+        })
+        .then(() => {
+          ended = true;
+        });
+    });
+    await announced;
+
+    expect(ended).toBe(false);
+    expect(stockWhenAnnounced).toEqual([2]);
+    release();
+    await vi.waitFor(() => expect(ended).toBe(true));
+    expect(mgr.available(EPOCH + 1)).toBe(2);
+    expect(stockWhenAnnounced).toHaveLength(1);
+  });
+
+  it('announces a current epoch in stock before the issuer answers', async () => {
+    const persistence = new InMemoryTokenPersistence();
+    const transport = fakeTransport({ epochs: [EPOCH], counts: new Map() });
+    await new TokenManager(transport, persistence, SESSION_KEY).refresh(NOW);
+    const restarted = new TokenManager(
+      { ...transport, getDirectory: () => new Promise(() => {}) },
+      persistence,
+      SESSION_KEY,
+    );
+    let announced = false;
+
+    void restarted.refresh(NOW, {
+      onCurrentSettled: () => {
+        announced = true;
+      },
+    });
+
+    await vi.waitFor(() => expect(announced).toBe(true));
+  });
+
+  it('never announces a current epoch that was not minted', async () => {
+    let announced = false;
+    const mgr = new TokenManager(
+      fakeTransport({
+        epochs: [EPOCH, EPOCH + 1],
+        counts: new Map(),
+        behavior: (epoch) => (epoch === EPOCH ? 'not_subscribed' : 'sign'),
+      }),
+      new InMemoryTokenPersistence(),
+      SESSION_KEY,
+    );
+
+    await mgr.refresh(NOW, {
+      onCurrentSettled: () => {
+        announced = true;
+      },
+    });
+
+    expect(announced).toBe(false);
+  });
+
+  it('asks for the later epochs together, in requests the API accepts', async () => {
+    const requests: TokenIssueRequest[] = [];
+    const mgr = new TokenManager(
+      fakeTransport({ epochs: run(EPOCH, 10), quota: 5, counts: new Map(), requests }),
+      new InMemoryTokenPersistence(),
+      SESSION_KEY,
+    );
+
+    await mgr.refresh(NOW);
+
+    expect(requests.map((r) => r.epochs.map((e) => e.epoch))).toEqual([
+      [EPOCH],
+      run(EPOCH + 1, 8),
+      [EPOCH + 9],
+    ]);
+    // warren-api refuses a body over 16 KiB.
+    for (const request of requests) {
+      expect(JSON.stringify(request).length).toBeLessThan(16 * 1024);
+    }
+    expect(run(EPOCH, 10).every((epoch) => mgr.available(epoch) === 5)).toBe(true);
+  }, 20_000);
+
+  it('judges each epoch of a request on its own', async () => {
+    const mgr = new TokenManager(
+      fakeTransport({
+        epochs: run(EPOCH, 4),
+        counts: new Map(),
+        behavior: (epoch) => (epoch === EPOCH + 2 ? 'already_issued' : 'sign'),
+      }),
+      new InMemoryTokenPersistence(),
+      SESSION_KEY,
+    );
+
+    await mgr.refresh(NOW);
+
+    expect(run(EPOCH, 4).map((epoch) => mgr.available(epoch))).toEqual([2, 2, 0, 2]);
+  });
+
+  it('neither asks again for what a restart finds in stock, nor stocks it twice', async () => {
+    const requests: TokenIssueRequest[] = [];
+    const persistence = new InMemoryTokenPersistence();
+    const transport = fakeTransport({ epochs: [EPOCH, EPOCH + 1], counts: new Map(), requests });
+    await new TokenManager(transport, persistence, SESSION_KEY).refresh(NOW);
+    const asked = requests.length;
+
+    const restarted = new TokenManager(transport, persistence, SESSION_KEY);
+    await restarted.refresh(NOW);
+
+    expect(requests).toHaveLength(asked);
+    expect(restarted.available(EPOCH)).toBe(2);
+  });
+
+  it('replaces a stock signed under a key the issuer no longer publishes', async () => {
+    const persistence = new InMemoryTokenPersistence();
+    const foreign = new Uint8Array(354);
+    foreign[1] = 0x02;
+    persistence.save(
+      JSON.stringify({
+        v: 1,
+        epochSecs: EPOCH_SECS,
+        epochs: { [EPOCH]: [base64urlnopad.encode(foreign)] },
+      }),
+    );
+    const mgr = new TokenManager(
+      fakeTransport({ epochs: [EPOCH], counts: new Map() }),
+      persistence,
+      SESSION_KEY,
+    );
+
+    await mgr.refresh(NOW);
+
+    expect(mgr.available(EPOCH)).toBe(2);
+    expect(mgr.sessionStack(NOW).map(bytesToHex)).not.toContain(bytesToHex(foreign));
+  });
+
+  it('says how long the stock lasts, an epoch already popped included when named', async () => {
+    const transport = fakeTransport({
+      epochs: [EPOCH, EPOCH + 1, EPOCH + 3],
+      quota: 1,
+      counts: new Map(),
+    });
+    const mgr = new TokenManager(transport, new InMemoryTokenPersistence(), SESSION_KEY);
+    expect(mgr.stockedUntil(NOW)).toBeUndefined();
+    await mgr.refresh(NOW);
+
+    expect(mgr.stockedUntil(NOW)).toBe((EPOCH + 2) * EPOCH_SECS);
+    mgr.takeCurrentStack(NOW);
+    expect(mgr.stockedUntil(NOW)).toBe(EPOCH * EPOCH_SECS);
+    expect(mgr.stockedUntil(NOW, EPOCH)).toBe((EPOCH + 2) * EPOCH_SECS);
   });
 });
 

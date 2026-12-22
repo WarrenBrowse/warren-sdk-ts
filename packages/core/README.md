@@ -56,7 +56,9 @@ the labels the Rust SDK and the desktop app use (`vectors/token_blinding_v1.json
 The issuer signs one batch per account, class and epoch and serves it again only
 to a client sending it bit for bit, so a batch from the CSPRNG would lock the
 wallet's other clients out for the epoch; a manager without a key refuses to
-mint. A session walks `TokenManager.sessionStack(now)` (every current token, in a
+mint. `TokenManager.refresh` mints the current epoch first, then the later ones
+of its horizon; pass `onCurrentSettled` to connect as soon as the current epoch
+is in stock instead of waiting for all of them. A session walks `TokenManager.sessionStack(now)` (every current token, in a
 per-manager rotation, minus the serials `claim` holds), one token per dial,
 moving on when the exit refuses a serial another session holds. `WARREN_EDGE_PORT` (8443) is the well-known port every edge
 listens on, and `VerifiedExit.edgeCertSha256` (from the verified multi-hop

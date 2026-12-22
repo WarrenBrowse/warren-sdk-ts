@@ -719,7 +719,10 @@ mod tests {
         h.send(hello(1)).await;
         assert_eq!(
             h.last(),
-            json!({ "id": 1, "ok": true, "type": "hello", "protocol": 3, "datapath": "ready" })
+            json!({
+                "id": 1, "ok": true, "type": "hello", "protocol": 3, "datapath": "ready",
+                "version": env!("CARGO_PKG_VERSION"),
+            })
         );
     }
 

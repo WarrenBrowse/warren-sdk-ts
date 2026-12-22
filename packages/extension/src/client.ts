@@ -14,6 +14,7 @@ import {
   type ExtensionTunnelVia,
   type ExtensionVpnState,
   type HostDatapath,
+  type HostReport,
   type HostRequest,
   type HostResponse,
   parseHostMessage,
@@ -166,6 +167,12 @@ export interface BrowserVpnConnectOptions {
   device?: ExtensionDevice;
 }
 
+/**
+ * How long a freshly spawned host has to answer the hello, which costs it no
+ * network. Long enough for an antivirus scanning the binary at its first start.
+ */
+const HOST_HELLO_TIMEOUT_MS = 20_000;
+
 /** How long an explicit disconnect waits for the host to acknowledge. */
 const HOST_DISCONNECT_TIMEOUT_MS = 3000;
 
@@ -238,8 +245,8 @@ export class WarrenBrowserVpn {
   private port: NativePort | undefined;
   private portDead = false;
   /** The hello of the current port, which every request on it waits for. It
-   * resolves with the datapath state the host reported, if it reported one. */
-  private handshake: Promise<HostDatapath | undefined> | undefined;
+   * resolves with what the host reported of itself. */
+  private handshake: Promise<HostReport> | undefined;
   private proxied = false;
   /** Whether the host that built the current tunnel is still attached. A dead
    * host takes its tunnel with it, while {@link proxied} keeps the browser
@@ -584,6 +591,15 @@ export class WarrenBrowserVpn {
    * unable to build a tunnel: this tells that case apart before a connect.
    */
   async datapath(): Promise<HostDatapath | undefined> {
+    return (await this.hostReport()).datapath;
+  }
+
+  /**
+   * Handshakes with the host and returns what it says of itself: its datapath's
+   * state, and the helper's release, which tells an old helper that still
+   * speaks this protocol from the current one.
+   */
+  async hostReport(): Promise<HostReport> {
     return this.asking(() => {
       this.openPort();
       this.handshake ??= this.hello();
@@ -767,12 +783,6 @@ export class WarrenBrowserVpn {
   }
 
   /**
-   * Sends `body` once the port's hello has gone through. The hello names this
-   * extension's channel before the host serves anything, so a host that
-   * would answer from the other channel's API, or speaks an older protocol,
-   * is refused before it is asked a thing.
-   */
-  /**
    * Runs a question to the host. The browser spawns the host with the port, so
    * a port left open after a question keeps a helper process alive for as long
    * as the browser runs, carrying nothing: with no tunnel up or coming up, the
@@ -788,6 +798,12 @@ export class WarrenBrowserVpn {
     }
   }
 
+  /**
+   * Sends `body` once the port's hello has gone through. The hello names this
+   * extension's channel before the host serves anything, so a host that
+   * would answer from the other channel's API, or speaks an older protocol,
+   * is refused before it is asked a thing.
+   */
   private async request(body: HostRequestBody): Promise<Extract<HostResponse, { ok: true }>> {
     this.openPort();
     this.handshake ??= this.hello();
@@ -795,8 +811,10 @@ export class WarrenBrowserVpn {
     return this.send(body);
   }
 
-  private async hello(): Promise<HostDatapath | undefined> {
+  private async hello(): Promise<HostReport> {
     let res: HostResponse;
+    // Closing the port ends the wait, and lets the next attempt spawn a host.
+    const silent = setTimeout(() => this.closePort(), HOST_HELLO_TIMEOUT_MS);
     try {
       res = await this.send({
         type: 'hello',
@@ -806,6 +824,8 @@ export class WarrenBrowserVpn {
     } catch (error) {
       if (!(error instanceof WarrenExtensionError) || error.code !== 'host') throw error;
       res = { id: 0, ok: false, code: error.hostCode ?? 'host', message: error.message };
+    } finally {
+      clearTimeout(silent);
     }
     if (!res.ok || res.type !== 'hello' || res.protocol !== EXTENSION_PROTOCOL_VERSION) {
       // A later attempt must reach a freshly spawned host, the one an update
@@ -813,7 +833,11 @@ export class WarrenBrowserVpn {
       this.closePort();
       throw new WarrenExtensionError('protocol', 'host speaks an unsupported protocol version');
     }
-    return res.datapath;
+    const { datapath, version } = res;
+    return {
+      ...(datapath === undefined ? {} : { datapath }),
+      ...(version === undefined ? {} : { version }),
+    };
   }
 
   private send(body: HostRequestBody): Promise<Extract<HostResponse, { ok: true }>> {

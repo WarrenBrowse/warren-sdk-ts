@@ -673,62 +673,6 @@ pub struct EngineTunnel {
 }
 
 impl EngineTunnel {
-    /// The directory exits the relay list also carries, as the napi binding
-    /// resolves them. Both lists are signed by the same online key, so what
-    /// stops that key alone from minting an exit is the directory's pinned
-    /// offline root (`MULTIHOP_ROOT_PUBKEY_HEX`, set in [`EngineBackend`]).
-    async fn cross_checked_exits(&self) -> Result<(Vec<VerifiedExit>, Vec<Relay>), HostError> {
-        let selector = self
-            .client
-            .fetch_exits()
-            .await
-            .map_err(|e| map_sdk_error(&e))?;
-        let directory = self
-            .client
-            .fetch_multihop_directory()
-            .await
-            .map_err(|e| map_sdk_error(&e))?;
-        let exits = directory
-            .into_iter()
-            .filter(|e| {
-                selector
-                    .relays()
-                    .iter()
-                    .any(|r| r.endpoint_id() == e.exit_ed25519_pubkey)
-            })
-            .collect();
-        Ok((exits, selector.relays().to_vec()))
-    }
-
-    /// The directory entries cross-checked the same way, with the fleet-wide
-    /// policy derived from the full directory.
-    async fn cross_checked_entries(
-        &self,
-    ) -> Result<(Vec<VerifiedEntry>, CircuitPolicy), HostError> {
-        let selector = self
-            .client
-            .fetch_exits()
-            .await
-            .map_err(|e| map_sdk_error(&e))?;
-        let directory = self
-            .client
-            .fetch_multihop_directory_full()
-            .await
-            .map_err(|e| map_sdk_error(&e))?;
-        let entries = directory
-            .entries
-            .iter()
-            .filter(|e| {
-                selector
-                    .relays()
-                    .iter()
-                    .any(|r| r.endpoint_id() == e.relay_ed25519_pubkey)
-            })
-            .cloned()
-            .collect();
-        Ok((entries, directory.policy))
-    }
-
     /// Keeps `handle` as the live datapath once its first session carries a
     /// request, and hands back its listeners.
     async fn go_live(
@@ -775,11 +719,21 @@ impl EngineTunnel {
 impl HostTunnel for EngineTunnel {
     async fn connect(&mut self, options: ConnectOptions) -> Result<Listeners, HostError> {
         let query = options.selector.unwrap_or_default();
-        let (exits, relays) = self.cross_checked_exits().await?;
+        // The one read of this connect: the pinned datapath started below
+        // dials from it too. Only the exits both documents name are planned
+        // over; the list and the directory are signed by the same online key,
+        // so what stops that key alone from minting an exit is the
+        // directory's pinned offline root (`MULTIHOP_ROOT_PUBKEY_HEX`, set in
+        // `EngineBackend`).
+        let fleet = self
+            .client
+            .fetch_fleet()
+            .await
+            .map_err(|e| map_sdk_error(&e))?;
         let composed_by_entry = options.entry_selector.is_some();
         let plan = plan_connect(
-            &exits,
-            &relays,
+            &fleet.vouched_exits(),
+            fleet.exits.relays(),
             &query,
             options.pin_policy,
             composed_by_entry,
@@ -789,13 +743,12 @@ impl HostTunnel for EngineTunnel {
         // extension shows is where traffic leaves, never the hop it enters by.
         let landing = tunnel_exit(&exit);
         if let Some(entry_query) = options.entry_selector {
-            let (entries, policy) = self.cross_checked_entries().await?;
             let advisory = self.client.fetch_path_quality().await;
             exit = compose_circuit(
                 &self.client,
                 &exit,
-                &entries,
-                &policy,
+                &fleet.vouched_entries(),
+                &fleet.directory.policy,
                 &entry_query,
                 advisory.as_ref(),
             )

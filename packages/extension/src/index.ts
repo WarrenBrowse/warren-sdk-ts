@@ -43,6 +43,7 @@ export {
   type ExtensionTunnelVia,
   type ExtensionVpnState,
   type HostDatapath,
+  type HostReport,
   type HostMessage,
   type HostRequest,
   type HostResponse,

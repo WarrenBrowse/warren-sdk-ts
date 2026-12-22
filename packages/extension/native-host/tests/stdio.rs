@@ -67,7 +67,14 @@ fn a_chromium_launch_of_the_builds_extension_is_served_until_the_pipe_closes() {
     let answers = read_frames(&stdout);
     assert_eq!(
         answers[0],
-        json!({ "id": 1, "ok": true, "type": "hello", "protocol": 3, "datapath": "ready" })
+        json!({
+            "id": 1,
+            "ok": true,
+            "type": "hello",
+            "protocol": 3,
+            "datapath": "ready",
+            "version": env!("CARGO_PKG_VERSION"),
+        })
     );
     assert_eq!(
         answers[1],

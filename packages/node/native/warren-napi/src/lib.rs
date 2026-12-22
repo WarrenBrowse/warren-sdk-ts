@@ -1135,14 +1135,18 @@ impl WarrenProxy {
         let failover = options.failover_exit_pubkey_hexes.unwrap_or_default();
         let mut landing = None;
         let mut pinned = false;
+        // The one read of this connect: a pinned datapath started below dials
+        // from it too. Only the nodes both documents name are dialed (the
+        // engine's documented anti-mint guard: a compromised online server
+        // key alone should not mint an accepted exit).
+        let fleet = self.client.fetch_fleet().await.map_err(map_sdk_error)?;
         let proxy = if failover.is_empty() {
-            let (exits, relays) = self.single_exit_inputs().await?;
             // Every supervised connect is held through the signed exit list
             // (`dial_pin`), unless an entry selector composes the circuit,
             // which has no pinned form.
             let plan = plan_connect_with(
-                &exits,
-                &relays,
+                &fleet.vouched_exits(),
+                fleet.exits.relays(),
                 options.selector.as_ref(),
                 policy,
                 supervised,
@@ -1155,15 +1159,16 @@ impl WarrenProxy {
             // caller shows is where traffic leaves, never the hop it enters by.
             landing = Some(tunnel_exit(&exit));
             if let Some(entry_query) = options.entry_selector {
-                let (entries, policy) = self.fetch_cross_checked_entries().await?;
                 // Best-effort advisory: absent or garbage keeps the
                 // weight-plus-client-RTT ordering (never an error).
                 let advisory = self.client.fetch_path_quality().await;
                 exit = compose_circuit(
                     &self.client,
                     &exit,
-                    &entries,
-                    &policy,
+                    &fleet.vouched_entries(),
+                    // Derived from the full directory, so its AS-diversity
+                    // verdict reflects the real fleet spread.
+                    &fleet.directory.policy,
                     &entry_query,
                     advisory.as_ref(),
                 )
@@ -1204,7 +1209,7 @@ impl WarrenProxy {
         } else {
             // Failover always needs the self-healing backend: the one-shot
             // datapath has no candidate rotation.
-            let exits = self.resolve_failover_exits(&failover).await?;
+            let exits = resolve_failover_exits(&fleet.vouched_exits(), &failover)?;
             let circuits: Vec<Circuit> = exits.into_iter().map(Circuit::SingleHop).collect();
             ProxySession::Supervised(
                 self.client
@@ -1222,93 +1227,29 @@ impl WarrenProxy {
             pinned,
         })
     }
+}
 
-    /// Fetches the signed relay list and the multihop directory, and returns
-    /// only the directory exits that are also cross-checked against the
-    /// pinned relay list (the engine's documented anti-mint guard: a
-    /// compromised online server key alone should not mint an accepted exit).
-    async fn fetch_cross_checked_exits(&self) -> napi::Result<Vec<VerifiedExit>> {
-        let selector = self.client.fetch_exits().await.map_err(map_sdk_error)?;
-        let directory = self
-            .client
-            .fetch_multihop_directory()
-            .await
-            .map_err(map_sdk_error)?;
-        Ok(directory
-            .into_iter()
-            .filter(|e| {
-                selector
-                    .relays()
-                    .iter()
-                    .any(|r| r.endpoint_id() == e.exit_ed25519_pubkey)
-            })
-            .collect())
-    }
-
-    /// Fetches the multihop directory's entry view, cross-checked against the
-    /// pinned relay list exactly like the exits (same anti-mint guard: the
-    /// dialed hop must be a node the offline roster vouches for), together with
-    /// the fleet-wide [`CircuitPolicy`] that gates every entry-selected circuit.
-    /// The policy is derived from the FULL verified directory, not the
-    /// cross-checked subset, so its AS-diversity verdict reflects the real
-    /// fleet spread.
-    async fn fetch_cross_checked_entries(
-        &self,
-    ) -> napi::Result<(Vec<warren_sdk::discovery::VerifiedEntry>, CircuitPolicy)> {
-        let selector = self.client.fetch_exits().await.map_err(map_sdk_error)?;
-        let directory = self
-            .client
-            .fetch_multihop_directory_full()
-            .await
-            .map_err(map_sdk_error)?;
-        let entries = directory
-            .entries
-            .iter()
-            .filter(|e| {
-                selector
-                    .relays()
-                    .iter()
-                    .any(|r| r.endpoint_id() == e.relay_ed25519_pubkey)
-            })
-            .cloned()
-            .collect();
-        Ok((entries, directory.policy))
-    }
-
-    /// Resolves the one cross-checked exit a connect lands on for `query`:
-    /// one live in the signed exit list before one a rollout withdrew (it
-    /// refuses every new session), then the shared exit pick (highest weight,
-    /// smallest id). An unset query matches every exit.
-    /// The cross-checked exits and the signed list a single-exit connect is
-    /// planned over.
-    async fn single_exit_inputs(
-        &self,
-    ) -> napi::Result<(Vec<VerifiedExit>, Vec<warren_sdk::discovery::Relay>)> {
-        let selector = self.client.fetch_exits().await.map_err(map_sdk_error)?;
-        let exits = self.fetch_cross_checked_exits().await?;
-        Ok((exits, selector.relays().to_vec()))
-    }
-
-    /// Resolves the cross-checked exits matching `hexes`, preserving the
-    /// caller's priority order (missing/unmatched ids are silently dropped, as
-    /// the FFI failover binding does).
-    async fn resolve_failover_exits(&self, hexes: &[String]) -> napi::Result<Vec<VerifiedExit>> {
-        let exits = self.fetch_cross_checked_exits().await?;
-        let mut matched = Vec::with_capacity(hexes.len());
-        for hex in hexes {
-            let wanted = hex32(hex)?;
-            if let Some(exit) = exits.iter().find(|e| e.exit_ed25519_pubkey == wanted) {
-                matched.push(exit.clone());
-            }
+/// The exits of `exits` that `hexes` names, in the caller's priority order
+/// (missing or unmatched ids are silently dropped, as the FFI failover
+/// binding does).
+fn resolve_failover_exits(
+    exits: &[VerifiedExit],
+    hexes: &[String],
+) -> napi::Result<Vec<VerifiedExit>> {
+    let mut matched = Vec::with_capacity(hexes.len());
+    for hex in hexes {
+        let wanted = hex32(hex)?;
+        if let Some(exit) = exits.iter().find(|e| e.exit_ed25519_pubkey == wanted) {
+            matched.push(exit.clone());
         }
-        if matched.is_empty() {
-            return Err(err(
-                "discovery",
-                "no cross-checked exit matched the failover candidates",
-            ));
-        }
-        Ok(matched)
     }
+    if matched.is_empty() {
+        return Err(err(
+            "discovery",
+            "no cross-checked exit matched the failover candidates",
+        ));
+    }
+    Ok(matched)
 }
 
 /// Composes an entry-selected circuit: the cross-checked entries matching
@@ -1620,6 +1561,21 @@ fn client_builder(identity: WarrenIdentity) -> warren_sdk::WarrenClientBuilder {
 #[cfg(test)]
 mod tests {
     use warren_sdk::discovery::VerifiedEntry;
+
+    #[test]
+    fn failover_candidates_keep_the_callers_order_and_drop_the_unknown_ones() {
+        let exits = [exit(1, "NL", "Ams"), exit(2, "DE", "Ber")];
+        let named = |tag: u8| hex::encode([tag; 32]);
+
+        let picked = resolve_failover_exits(&exits, &[named(2), named(9), named(1)])
+            .expect("two of them are known");
+
+        assert_eq!(
+            picked.iter().map(|e| e.exit_id[0]).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert!(resolve_failover_exits(&exits, &[named(9)]).is_err());
+    }
 
     /// An account the token issuer refused for want of a subscription
     /// crosses as the helper's `not_authorized`, not as a generic API error.

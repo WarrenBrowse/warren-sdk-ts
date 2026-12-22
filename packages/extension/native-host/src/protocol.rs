@@ -358,10 +358,18 @@ pub struct ExitLocation {
     pub active: bool,
 }
 
-/// The `hello` answer. This helper always carries its datapath.
+/// The `hello` answer. This helper always carries its datapath, and names its
+/// release so the extension can offer the one it was built with.
 #[must_use]
 pub fn hello_answer(id: &Value) -> Value {
-    json!({ "id": id, "ok": true, "type": "hello", "protocol": PROTOCOL_VERSION, "datapath": "ready" })
+    json!({
+        "id": id,
+        "ok": true,
+        "type": "hello",
+        "protocol": PROTOCOL_VERSION,
+        "datapath": "ready",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
 }
 
 /// The `status` answer. `exit` is named while a tunnel is up and its exit is
@@ -643,7 +651,10 @@ mod tests {
         };
         assert_eq!(
             hello_answer(&json!(1)),
-            json!({ "id": 1, "ok": true, "type": "hello", "protocol": 3, "datapath": "ready" })
+            json!({
+                "id": 1, "ok": true, "type": "hello", "protocol": 3, "datapath": "ready",
+                "version": env!("CARGO_PKG_VERSION"),
+            })
         );
         assert_eq!(
             status_answer(

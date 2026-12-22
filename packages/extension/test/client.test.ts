@@ -1238,6 +1238,47 @@ describe('WarrenBrowserVpn native datapath', () => {
     expect(await new WarrenBrowserVpn({ chrome }).datapath()).toBeUndefined();
   });
 
+  it('reports the release of the helper beside its datapath, and releases it', async () => {
+    const { chrome, port } = fakeChrome((req, p) => {
+      if (req.type === 'hello') {
+        p.emit({
+          id: req.id,
+          ok: true,
+          type: 'hello',
+          protocol: EXTENSION_PROTOCOL_VERSION,
+          datapath: 'ready',
+          version: '0.1.18',
+        });
+      }
+    });
+    expect(await new WarrenBrowserVpn({ chrome }).hostReport()).toEqual({
+      datapath: 'ready',
+      version: '0.1.18',
+    });
+    expect(port.disconnected).toBe(true);
+  });
+
+  it('reports an empty record for a host that says nothing of itself', async () => {
+    const { chrome } = fakeChrome(healthyHost);
+    expect(await new WarrenBrowserVpn({ chrome }).hostReport()).toEqual({});
+  });
+
+  it('gives up a connect to a host that never answers its hello', async () => {
+    vi.useFakeTimers();
+    try {
+      const { chrome, port } = fakeChrome(() => undefined);
+      const refused = new WarrenBrowserVpn({ chrome })
+        .connect({ mnemonic: 'm' })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const settled = await Promise.race([refused, Promise.resolve('still waiting')]);
+      expect((settled as WarrenExtensionError).code).toBe('host_unavailable');
+      expect(port.disconnected).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses the probe of a host that refuses the hello', async () => {
     const { chrome } = fakeChrome((req, p) => {
       p.emit({ id: req.id, ok: false, code: 'protocol', message: 'unsupported protocol version' });

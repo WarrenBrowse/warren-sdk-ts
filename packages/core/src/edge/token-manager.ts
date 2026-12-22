@@ -29,12 +29,13 @@ import { WarrenApiError } from '../api/errors.js';
 import { WarrenDeviceError } from '../device/index.js';
 import { WarrenEdgeError } from './errors.js';
 import {
+  type EpochMint,
   type TokenIssuerDirectory,
   type TokenTransport,
   currentEpoch,
-  mintEpoch,
+  mintEpochs,
 } from './token-acquire.js';
-import { TOKEN_LEN, type Token, tokenSerial } from './token.js';
+import { TOKEN_LEN, tokenSerial } from './token.js';
 
 /**
  * The issuer's once-per-account-epoch reject code. The only refusal that is
@@ -88,6 +89,18 @@ export interface SessionTokenLease {
   release(): void;
 }
 
+/** What a caller of {@link TokenManager.refresh} may want to hear before it ends. */
+export interface TokenRefreshOptions {
+  /**
+   * Called at most once, as soon as nothing more is to be waited for on the
+   * current epoch: it is in stock (at once when an earlier run left it there),
+   * its batch has just been served, or the issuer answered that it was issued
+   * already. The later epochs are still being minted then. Never called when
+   * the current epoch is left to be asked for again.
+   */
+  onCurrentSettled?: () => void;
+}
+
 /** Test and embedding options for a {@link TokenManager}. */
 export interface TokenManagerOptions {
   /**
@@ -134,8 +147,8 @@ interface PersistedBundle {
 export class TokenManager {
   private readonly store = new Map<number, Uint8Array[]>();
   /** Epochs settled THIS process (minted, or definitively `already_issued`).
-   * Not persisted: the issuer's ledger is the source of truth, so a restart
-   * re-asks and a previously minted epoch settles again via `already_issued`. */
+   * Not persisted: a restart asks only for the epochs its stock lacks, and the
+   * issuer's ledger answers those. */
   private readonly settled = new Set<number>();
   private directory: TokenIssuerDirectory | undefined;
   /** Epoch length carried across restarts by the persisted bundle, so
@@ -218,10 +231,12 @@ export class TokenManager {
 
   /**
    * Fetches the issuer directory, drops spent epochs, and mints every published
-   * epoch from the current one forward that has not been settled yet. Per-epoch
-   * minting is isolated: one refused or failed epoch never blocks the others,
-   * and only a definitive `already_issued` refusal settles an epoch (a transient
-   * failure stays retryable for the next tick).
+   * epoch from the current one forward that is neither settled nor in stock
+   * under the key the directory publishes for it: the current epoch first, on
+   * its own, then the later ones, as many per request as the API takes. One
+   * refused epoch or failed request never blocks the others, and only a
+   * definitive `already_issued` refusal settles an epoch (a transient failure
+   * stays retryable for the next tick).
    *
    * Drive this on unlock and on a coarse timer, NEVER at connect time, so
    * issuance timing does not mirror session timing.
@@ -240,7 +255,7 @@ export class TokenManager {
    * issue. Any other per-epoch mint refusal or transport error is swallowed
    * and left retryable.
    */
-  async refresh(nowUnixSecs: number): Promise<void> {
+  async refresh(nowUnixSecs: number, options?: TokenRefreshOptions): Promise<void> {
     const blindingKey = this.blindingKey;
     if (blindingKey === undefined) {
       throw new WarrenEdgeError(
@@ -249,8 +264,23 @@ export class TokenManager {
       );
     }
     if (this.revoked) throw revokedError();
-    await this.registerAtStart();
-    const directory = await this.transport.getDirectory();
+    // Told once, as soon as a session has something to start on: stock kept
+    // from an earlier run is enough, and nothing waits for the issuer then.
+    let announce = options?.onCurrentSettled;
+    const announceOnce = (epoch: number | undefined) => {
+      if (epoch === undefined) return;
+      if (!this.settled.has(epoch) && this.available(epoch) === 0) return;
+      const told = announce;
+      announce = undefined;
+      told?.();
+    };
+    announceOnce(this.epochAt(nowUnixSecs));
+    // The issuer's keys do not depend on the device: both are asked for at
+    // once, and a refused registration ends the pass without waiting for them.
+    const [, directory] = await Promise.all([
+      this.registerAtStart(),
+      this.transport.getDirectory(),
+    ]);
     const current = currentEpoch(directory, nowUnixSecs);
 
     this.pruneBefore(current);
@@ -261,46 +291,55 @@ export class TokenManager {
     this.epochSecs = directory.epoch_secs;
 
     const targets = directory.keys
-      .map((k) => k.epoch)
-      .filter((epoch) => epoch >= current && !this.settled.has(epoch));
+      .filter(({ epoch, token_key_id }) => {
+        if (epoch < current || this.settled.has(epoch)) return false;
+        // A batch in stock is the one the issuer would serve again.
+        return !this.stockedUnder(epoch, token_key_id);
+      })
+      .map(({ epoch }) => epoch)
+      .sort((a, b) => a - b);
 
+    // The current epoch on its own first: it is the one a session waits for.
+    const ahead = targets.filter((epoch) => epoch !== current);
     const pass = { registered: false };
-    for (const epoch of targets) {
-      try {
-        const tokens = await this.mintAsDevice(directory, epoch, blindingKey, pass);
-        // A revocation answered while this batch was in flight wins: a
-        // revoked device holds nothing.
-        if (this.revoked) continue;
-        this.settled.add(epoch);
-        const serialized = tokens.map((t) => t.serialize());
-        const existing = this.store.get(epoch);
-        if (existing) existing.push(...serialized);
-        else this.store.set(epoch, serialized);
-      } catch (err) {
-        if (err instanceof WarrenApiError && err.code === 'device_revoked') {
-          this.revoke();
-          throw err;
-        }
-        // A refused signature (a clock outside the server window, a key it
-        // does not accept), a device the issuer still does not know, and an
-        // account at its device cap answer every epoch alike: swallowed, they
-        // would read as a refresh that went fine and stocked nothing.
-        if (err instanceof WarrenApiError && (err.status === 401 || answersEveryEpoch(err))) {
-          this.persist();
-          throw err;
-        }
-        if (err instanceof WarrenEdgeError && err.rejectReason === REJECT_ALREADY_ISSUED) {
-          // The issuer's once-per-account-epoch ledger already holds this
-          // account: re-asking can never succeed, so settle and stop asking.
-          this.settled.add(epoch);
-        }
-        // Anything else proves nothing about the ledger: leave the epoch
-        // un-settled so the next refresh retries it, rather than downgrading
-        // every session of that epoch to the wallet-signed path on one blip.
-      }
+    for (const epochs of ahead.length < targets.length ? [[current], ahead] : [ahead]) {
+      await this.mintAsDevice(directory, epochs, blindingKey, pass);
+      announceOnce(current);
     }
     // epochSecs may change even when nothing minted, so always persist.
     this.persist();
+  }
+
+  /** Whether `epoch`'s stock was signed under the key `keyIdHex` names. */
+  private stockedUnder(epoch: number, keyIdHex: string): boolean {
+    const tokens = this.store.get(epoch) ?? [];
+    return tokens.length > 0 && tokens.every((token) => tokenKeyIdHex(token) === keyIdHex);
+  }
+
+  /** Stocks what an epoch was served, or learns what its refusal settles. */
+  private settle(mint: EpochMint): void {
+    // A revocation answered while this batch was in flight wins: a revoked
+    // device holds nothing.
+    if (this.revoked) return;
+    if ('tokens' in mint) {
+      this.settled.add(mint.epoch);
+      // The issuer serves an account one batch per epoch, whole: it takes the
+      // place of any stock of that epoch rather than adding to it.
+      this.store.set(
+        mint.epoch,
+        mint.tokens.map((t) => t.serialize()),
+      );
+    } else if (
+      mint.error instanceof WarrenEdgeError &&
+      mint.error.rejectReason === REJECT_ALREADY_ISSUED
+    ) {
+      // The issuer's once-per-account-epoch ledger already holds this
+      // account: re-asking can never succeed, so settle and stop asking.
+      this.settled.add(mint.epoch);
+    }
+    // Anything else proves nothing about the ledger: leave the epoch
+    // un-settled so the next refresh retries it, rather than downgrading
+    // every session of that epoch to the wallet-signed path on one blip.
   }
 
   /**
@@ -325,34 +364,61 @@ export class TokenManager {
   }
 
   /**
-   * Mints `epoch` as this manager's device, registering it and asking once
-   * more when the issuer does not know it yet (the registration that opened
-   * the pass failed, or lost a race). `pass` keeps a pass to one such retry.
+   * Mints `epochs` as this manager's device and settles each. A request that
+   * failed leaves its epochs retryable and lets the others go, unless its
+   * refusal answers every epoch alike, which ends the pass. A device the issuer
+   * does not know yet (the registration that opened the pass failed, or lost a
+   * race) is registered and the request made again; `pass` keeps a pass to one
+   * such retry.
    */
   private async mintAsDevice(
     directory: TokenIssuerDirectory,
-    epoch: number,
+    epochs: readonly number[],
     blindingKey: Uint8Array,
     pass: { registered: boolean },
-  ): Promise<Token[]> {
+  ): Promise<void> {
     const device = this.device;
-    const mint = () =>
-      mintEpoch(
-        this.transport,
-        directory,
-        epoch,
-        directory.quota_per_epoch,
-        blindingKey,
-        device?.device_id,
-      );
-    try {
-      return await mint();
-    } catch (err) {
-      const unknown = err instanceof WarrenApiError && err.code === 'device_unregistered';
-      if (device === undefined || !unknown || pass.registered) throw err;
-      pass.registered = true;
-      this.adopt(await this.register(device));
-      return mint();
+    const batches = mintEpochs(
+      this.transport,
+      directory,
+      epochs,
+      directory.quota_per_epoch,
+      blindingKey,
+      device?.device_id,
+    );
+    for await (const mints of batches) {
+      const refusal = requestRefusal(mints);
+      if (refusal?.code === 'device_unregistered' && device !== undefined && !pass.registered) {
+        pass.registered = true;
+        try {
+          this.adopt(await this.register(device));
+        } catch (err) {
+          this.endPassOn(err);
+          continue;
+        }
+        const again = mints.map(({ epoch }) => epoch);
+        await this.mintAsDevice(directory, again, blindingKey, pass);
+        continue;
+      }
+      if (refusal !== undefined) this.endPassOn(refusal);
+      for (const mint of mints) this.settle(mint);
+      // Kept as it comes: a pass cut short (a torn-down worker) loses nothing
+      // it was served, and a reader of the store finds an announced epoch.
+      this.persist();
+    }
+  }
+
+  /** Throws `err` when it answers every epoch of the pass alike. */
+  private endPassOn(err: unknown): void {
+    if (!(err instanceof WarrenApiError)) return;
+    if (err.code === 'device_revoked') {
+      this.revoke();
+      throw err;
+    }
+    // A refused signature answers every epoch alike.
+    if (err.status === 401 || answersEveryEpoch(err)) {
+      this.persist();
+      throw err;
     }
   }
 
@@ -459,6 +525,21 @@ export class TokenManager {
     return Math.floor(nowUnixSecs / epochSecs);
   }
 
+  /**
+   * Until when (unix seconds) the stock covers every epoch from the current one
+   * on, with no gap: the start of the current epoch when it holds none for it.
+   * `heldEpoch` counts as stocked, for a caller that already popped its
+   * credential of that epoch ({@link takeCurrentStack}). `undefined` before the
+   * manager knows the epoch length.
+   */
+  stockedUntil(nowUnixSecs: number, heldEpoch?: number): number | undefined {
+    const current = this.epochAt(nowUnixSecs);
+    if (current === undefined || this.epochSecs === undefined) return undefined;
+    let end = current;
+    while (end === heldEpoch || this.available(end) > 0) end += 1;
+    return end * this.epochSecs;
+  }
+
   /** Tokens currently available for `epoch` (test/observability). */
   available(epoch: number): number {
     return this.store.get(epoch)?.length ?? 0;
@@ -522,6 +603,19 @@ export class TokenManager {
       if (tokens.length > 0) this.store.set(epoch, tokens);
     }
   }
+}
+
+/** What the API refused a whole request with; an epoch's own refusal is none. */
+function requestRefusal(mints: readonly EpochMint[]): WarrenApiError | undefined {
+  for (const mint of mints) {
+    if ('error' in mint && mint.error instanceof WarrenApiError) return mint.error;
+  }
+  return undefined;
+}
+
+/** The key id a serialized token names: type (2), nonce (32), challenge digest (32), then it. */
+function tokenKeyIdHex(token: Uint8Array): string {
+  return bytesToHex(token.subarray(66, 98));
 }
 
 /** The device refusals that every epoch of a pass would answer alike. */

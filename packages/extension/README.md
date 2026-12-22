@@ -200,7 +200,7 @@ The shipped native messaging host is `warren-host`, the crate in
 [`native-host/`](./native-host): one binary with the engine (`warren-sdk`)
 linked in, so it needs no Node, no clone and no build on the user's machine. It
 speaks protocol version 3 exactly like the Node host below, always answers
-`hello` with `datapath: "ready"`, and installs itself per user without
+`hello` with `datapath: "ready"` and its own `version` (since 0.1.18), and installs itself per user without
 administrator rights.
 
 ### Installing it
@@ -352,7 +352,7 @@ WARREN_API_BASE=https://api.beta.warrenbrowse.com \
 Version-3 JSON messages over native messaging (Chrome frames them; the host
 speaks the 4-byte little-endian stdio framing): `hello {protocol, channel?}`
 (version handshake naming the extension's channel, no identity; the answer
-carries `datapath`), `status` (the state, and while a tunnel is up its
+carries `datapath` and the helper's `version`), `status` (the state, and while a tunnel is up its
 `endpoints` and `exit`), `connect {mnemonic, selector?, entrySelector?, daita?,
 httpProxy?, device?}` (`entrySelector` picks the multihop entry country, always a
 node distinct from the exit; `device` is `{id, name, appVersion}`, the browser

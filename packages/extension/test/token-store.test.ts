@@ -10,8 +10,53 @@ function fakeArea(initial: Record<string, unknown> = {}) {
     set: vi.fn(async (next: Record<string, unknown>) => {
       Object.assign(items, next);
     }),
+    remove: vi.fn(async (key: string) => {
+      delete items[key];
+    }),
   };
 }
+
+describe('clearing a token store', () => {
+  it('leaves nothing of the bundle in memory nor in storage', async () => {
+    const area = fakeArea({ [TOKEN_BUNDLE_KEY]: '{"v":1,"old":true}' });
+    const store = await openTokenStore(area);
+
+    await store.clear();
+
+    expect(store.persistence.load()).toBeUndefined();
+    expect(TOKEN_BUNDLE_KEY in area.items).toBe(false);
+  });
+
+  // A refresh for the erased wallet may still be on its way to the issuer: what
+  // it saves afterwards must not become the next wallet's.
+  it('ignores what a manager opened before it saves afterwards', async () => {
+    const area = fakeArea();
+    const store = await openTokenStore(area);
+    const before = store.persistence;
+
+    await store.clear();
+    before.save('{"v":1,"wallet":"old"}');
+    await store.flush();
+
+    expect(store.persistence.load()).toBeUndefined();
+    expect(TOKEN_BUNDLE_KEY in area.items).toBe(false);
+
+    store.persistence.save('{"v":1,"wallet":"new"}');
+    await store.flush();
+
+    expect(before.load()).toBeUndefined();
+    expect(area.items[TOKEN_BUNDLE_KEY]).toBe('{"v":1,"wallet":"new"}');
+  });
+
+  it('says so when the storage keeps the bundle', async () => {
+    const area = fakeArea({ [TOKEN_BUNDLE_KEY]: '{"v":1}' });
+    area.remove.mockRejectedValueOnce(new Error('storage gone'));
+    const store = await openTokenStore(area);
+
+    await expect(store.clear()).rejects.toThrow('storage gone');
+    expect(store.persistence.load()).toBeUndefined();
+  });
+});
 
 describe('openTokenStore', () => {
   it('hydrates load() from the bundle already in storage', async () => {

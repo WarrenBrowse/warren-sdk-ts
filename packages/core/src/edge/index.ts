@@ -71,8 +71,10 @@ export {
 export {
   acquireTokens,
   currentEpoch,
+  type EpochMint,
   issuerKeyForEpoch,
   mintEpoch,
+  mintEpochs,
   type TokenIssueRequest,
   type TokenIssueResponse,
   type TokenIssuerDirectory,
@@ -98,6 +100,7 @@ export {
   TokenManager,
   type TokenManagerOptions,
   type TokenPersistence,
+  type TokenRefreshOptions,
 } from './token-manager.js';
 export {
   AUTHENTICATOR_LEN,
